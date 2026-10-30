@@ -1,0 +1,50 @@
+from fastapi import Request, status
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+import logging
+
+logger = logging.getLogger("dentcare.errors")
+
+
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """
+    Overrides default FastAPI 422 error response to maintain contract parity with Express 400.
+    Express returns { success: false, error: "..." } with HTTP 400.
+    """
+    errors = exc.errors()
+    if errors:
+        first_err = errors[0]
+        field = ".".join(str(loc) for loc in first_err.get("loc", []) if loc != "body")
+        msg = first_err.get("msg", "Invalid value")
+        error_msg = f"{field}: {msg}" if field else msg
+    else:
+        error_msg = "Validation failed"
+
+    logger.warning("Validation error on %s %s: %s", request.method, request.url.path, error_msg)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={"success": False, "error": error_msg}
+    )
+
+
+async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """
+    Standardizes HTTPException to Express format: { success: false, error: "..." }
+    """
+    error_msg = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"success": False, "error": error_msg}
+    )
+
+
+async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    """
+    Catches unhandled exceptions, logs them securely without leaking stack traces in production.
+    """
+    logger.exception("Unhandled server exception on %s %s: %s", request.method, request.url.path, exc)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"success": False, "error": "Server Error"}
+    )
