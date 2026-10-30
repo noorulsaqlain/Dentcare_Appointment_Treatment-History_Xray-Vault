@@ -39,9 +39,35 @@ Desktop.ini
 # Testing
 coverage/
 .nyc_output/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+
+# Storage & Uploads
+/server/uploads/*
+!/server/uploads/.gitkeep
+/storage/*
+!/storage/.gitkeep
+backend/storage/*
+
+# Frontend build
+/frontend/dist
+/frontend/build
+/frontend/node_modules
 
 # Misc
 *.log
 *.pid
 *.seed
 *.pid.lock
+
