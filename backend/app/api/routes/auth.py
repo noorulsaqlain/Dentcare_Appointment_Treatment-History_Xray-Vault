@@ -38,8 +38,9 @@ async def get_me(
     return await auth_service.get_user_profile(db, current_user["id"])
 
 
-@router.put("/updatedetails", status_code=status.HTTP_200_OK)
-async def update_details(
+@router.put("/profile", status_code=status.HTTP_200_OK)
+@router.put("/updatedetails", status_code=status.HTTP_200_OK, include_in_schema=False)
+async def update_profile(
     data: UpdateDetailsSchema,
     current_user: dict = Depends(get_current_user),
     db: AsyncDatabase = Depends(get_database)

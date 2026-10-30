@@ -55,6 +55,15 @@ async def get_patient(
     return await patient_service.get_patient_by_id(db, patient_id, current_user)
 
 
+@router.get("/{patient_id}/history", status_code=status.HTTP_200_OK)
+async def get_patient_history_route(
+    patient_id: str,
+    current_user: dict = Depends(get_current_user),
+    db: AsyncDatabase = Depends(get_database)
+):
+    return await patient_service.get_patient_history(db, patient_id, current_user)
+
+
 @router.put("/{patient_id}", status_code=status.HTTP_200_OK)
 async def update_patient(
     patient_id: str,
@@ -71,7 +80,7 @@ async def update_patient(
 async def delete_patient(
     patient_id: str,
     request: Request,
-    current_user: dict = Depends(require_roles("admin")),
+    current_user: dict = Depends(require_roles("admin", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None

@@ -1,15 +1,13 @@
 services:
   - type: web
     name: dentcare-api
-    env: node
-    rootDir: server
-    buildCommand: npm install
-    startCommand: npm start
+    env: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     envVars:
-      - key: NODE_ENV
-        value: production
       - key: PORT
-        value: 10000
+        value: 8000
       - key: MONGO_URI
         sync: false
       - key: JWT_SECRET

@@ -8,32 +8,103 @@ from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
 
 
+async def get_treatments(
+    db: AsyncDatabase,
+    user: Dict[str, Any],
+    patient_id: Optional[str] = None,
+    dentist_id: Optional[str] = None,
+    status_filter: Optional[str] = None,
+    page: int = 1,
+    limit: int = 10
+) -> Dict[str, Any]:
+    """Retrieves paginated treatments with filter options."""
+    query: Dict[str, Any] = {}
+    clinic_id = user.get("clinicId", "CLINIC-MAIN")
+    query["clinicId"] = clinic_id
+
+    if patient_id and ObjectId.is_valid(patient_id):
+        query["$or"] = [{"patient": ObjectId(patient_id)}, {"patientId": ObjectId(patient_id)}]
+    if dentist_id and ObjectId.is_valid(dentist_id):
+        query["$or"] = [{"dentist": ObjectId(dentist_id)}, {"dentistId": ObjectId(dentist_id)}]
+    if status_filter:
+        query["status"] = status_filter
+
+    total = await db.treatments.count_documents(query)
+    skip = (page - 1) * limit if limit > 0 else 0
+    cursor = db.treatments.find(query).sort("createdAt", -1)
+    if limit > 0:
+        cursor = cursor.skip(skip).limit(limit)
+
+    raw_treatments = await cursor.to_list(length=limit if limit > 0 else None)
+    results = []
+    for t in raw_treatments:
+        serialized = serialize_doc(t)
+        pat_id = t.get("patient") or t.get("patientId")
+        if pat_id and isinstance(pat_id, ObjectId):
+            pat = await db.patients.find_one({"_id": pat_id}, {"firstName": 1, "lastName": 1, "name": 1})
+            if pat:
+                pat_ser = serialize_doc(pat)
+                first = pat.get("firstName", "")
+                last = pat.get("lastName", "")
+                pat_ser["fullName"] = f"{first} {last}".strip() if (first or last) else pat.get("name", "")
+                serialized["patient"] = pat_ser
+
+        dent_id = t.get("dentist") or t.get("dentistId")
+        if dent_id and isinstance(dent_id, ObjectId):
+            dent = await db.users.find_one({"_id": dent_id}, {"name": 1, "specialization": 1})
+            if dent:
+                serialized["dentist"] = serialize_doc(dent)
+        results.append(serialized)
+
+    return {
+        "success": True,
+        "count": len(results),
+        "pagination": {
+            "page": page,
+            "limit": limit,
+            "totalPages": (total + limit - 1) // limit if limit > 0 else 1,
+            "total": total
+        },
+        "data": results
+    }
+
+
 async def get_patient_treatments(
     db: AsyncDatabase,
     patient_id: str,
     user: Dict[str, Any]
 ) -> Dict[str, Any]:
     """Retrieves all treatments for a specific patient."""
-    if not ObjectId.is_valid(patient_id):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
+    return await get_treatments(db, user, patient_id=patient_id, limit=0)
 
-    query: Dict[str, Any] = {"patientId": ObjectId(patient_id)}
-    clinic_id = user.get("clinicId")
-    if clinic_id and ObjectId.is_valid(clinic_id):
-        query["clinicId"] = ObjectId(clinic_id)
 
-    raw_treatments = await db.treatments.find(query).sort("createdAt", -1).to_list(length=100)
+async def get_treatment_by_id(
+    db: AsyncDatabase,
+    treatment_id: str,
+    user: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Retrieves a single treatment with populated patient and dentist."""
+    if not ObjectId.is_valid(treatment_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
 
-    results = []
-    for t in raw_treatments:
-        serialized = serialize_doc(t)
-        if "dentistId" in t and isinstance(t["dentistId"], ObjectId):
-            dent = await db.users.find_one({"_id": t["dentistId"]}, {"name": 1, "specialization": 1})
-            if dent:
-                serialized["dentist"] = serialize_doc(dent)
-        results.append(serialized)
+    t = await db.treatments.find_one({"_id": ObjectId(treatment_id)})
+    if not t:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
 
-    return {"success": True, "count": len(results), "data": results}
+    serialized = serialize_doc(t)
+    pat_id = t.get("patient") or t.get("patientId")
+    if pat_id and isinstance(pat_id, ObjectId):
+        pat = await db.patients.find_one({"_id": pat_id})
+        if pat:
+            serialized["patient"] = serialize_doc(pat)
+
+    dent_id = t.get("dentist") or t.get("dentistId")
+    if dent_id and isinstance(dent_id, ObjectId):
+        dent = await db.users.find_one({"_id": dent_id}, {"name": 1, "specialization": 1})
+        if dent:
+            serialized["dentist"] = serialize_doc(dent)
+
+    return {"success": True, "data": serialized}
 
 
 async def create_treatment(
@@ -60,24 +131,36 @@ async def create_treatment(
     cost_dict = data.cost.model_dump() if data.cost else {
         "treatmentCost": 0.0, "discount": 0.0, "insuranceCovered": 0.0, "finalAmount": 0.0, "paymentStatus": "pending"
     }
-    cost_dict["finalAmount"] = max(0.0, cost_dict["treatmentCost"] - cost_dict["discount"] - cost_dict["insuranceCovered"])
+    cost_amount = cost_dict.get("finalAmount", 0.0) or cost_dict.get("treatmentCost", 0.0)
 
-    clinic_id = user.get("clinicId")
-    clinic_obj_id = ObjectId(clinic_id) if clinic_id and ObjectId.is_valid(clinic_id) else None
+    clinic_id = user.get("clinicId", "CLINIC-MAIN")
     appointment_obj_id = ObjectId(data.appointmentId) if data.appointmentId and ObjectId.is_valid(data.appointmentId) else None
     now = datetime.now(timezone.utc)
 
+    # Validate teeth numbers are in range 1-32
+    teeth_numbers = [t.toothNumber for t in data.teeth] if data.teeth else []
+    for num in teeth_numbers:
+        if num < 1 or num > 32:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tooth numbers must be between 1 and 32")
+
     treatment_doc = {
+        "patient": ObjectId(data.patientId),
         "patientId": ObjectId(data.patientId),
+        "dentist": dentist_id,
         "dentistId": dentist_id,
+        "appointment": appointment_obj_id,
         "appointmentId": appointment_obj_id,
-        "clinicId": clinic_obj_id,
+        "clinicId": clinic_id,
         "treatmentType": data.treatmentType,
+        "procedure": data.procedure.description if (data.procedure and data.procedure.description) else data.treatmentType,
+        "description": data.procedure.notes if data.procedure else "",
         "diagnosis": data.diagnosis,
+        "teethNumbers": teeth_numbers,
         "teeth": [t.model_dump() for t in data.teeth],
-        "procedure": data.procedure.model_dump() if data.procedure else {},
+        "medications": [{"name": p.medication, "dosage": p.dosage, "duration": p.duration} for p in data.prescriptions],
         "prescriptions": [p.model_dump() for p in data.prescriptions],
-        "cost": cost_dict,
+        "cost": cost_amount,
+        "costDetails": cost_dict,
         "status": data.status,
         "notes": data.notes or "",
         "createdAt": now,
@@ -89,7 +172,7 @@ async def create_treatment(
 
     await log_audit_event(
         db=db,
-        action="CREATE",
+        action="CREATE_TREATMENT",
         entity="Treatment",
         entity_id=str(result.inserted_id),
         user=user,
@@ -112,9 +195,8 @@ async def update_treatment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
 
     update_data = data.model_dump(exclude_unset=True)
-    if "cost" in update_data and update_data["cost"]:
-        cost = update_data["cost"]
-        cost["finalAmount"] = max(0.0, cost.get("treatmentCost", 0) - cost.get("discount", 0) - cost.get("insuranceCovered", 0))
+    if "teeth" in update_data and update_data["teeth"]:
+        update_data["teethNumbers"] = [t["toothNumber"] for t in update_data["teeth"] if "toothNumber" in t]
 
     update_data["updatedAt"] = datetime.now(timezone.utc)
 
@@ -128,11 +210,11 @@ async def update_treatment(
 
     await log_audit_event(
         db=db,
-        action="UPDATE",
+        action="UPDATE_TREATMENT",
         entity="Treatment",
         entity_id=treatment_id,
         user=user,
-        details={"treatmentType": updated.get("treatmentType")},
+        details={"treatmentId": treatment_id},
         ip_address=ip_address
     )
 
@@ -155,7 +237,7 @@ async def delete_treatment(
 
     await log_audit_event(
         db=db,
-        action="DELETE",
+        action="DELETE_TREATMENT",
         entity="Treatment",
         entity_id=treatment_id,
         user=user,

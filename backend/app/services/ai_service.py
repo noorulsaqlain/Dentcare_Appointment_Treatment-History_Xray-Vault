@@ -10,62 +10,79 @@ DISCLAIMER_TEXT = "This analysis is AI-assisted and provided for clinical decisi
 
 
 def get_fallback_symptom_analysis(symptoms: str) -> Dict[str, Any]:
-    """Provides medically grounded dental differential diagnosis fallback."""
+    """Provides medically grounded dental differential diagnosis fallback matching Express."""
     sym_lower = symptoms.lower()
-    conditions = []
-    actions = []
-    risks = []
-    urgency = "medium"
+    matched_category = "checkup"
+    urgency = "low"
 
-    if any(k in sym_lower for k in ["swelling", "fever", "severe pain", "pus", "abscess"]):
-        urgency = "emergency"
-        conditions.extend(["Periapical Abscess", "Severe Odontogenic Infection"])
-        actions.extend(["Immediate clinical evaluation", "Consider drainage and antibiotic therapy", "Periapical radiography"])
-        risks.extend(["Facial cellulitis", "Airway compromise if submandibular"])
-    elif any(k in sym_lower for k in ["cold", "hot", "sweet", "sensitive"]):
-        urgency = "low"
-        conditions.extend(["Dentin Hypersensitivity", "Reversible Pulpitis", "Enamel Erosion"])
-        actions.extend(["Desensitizing toothpaste application", "Fluoride varnish application", "Assess occlusal wear"])
-        risks.extend(["Progression to irreversible pulpitis if left untreated"])
-    elif any(k in sym_lower for k in ["bleeding", "gum", "gums", "floss"]):
-        urgency = "medium"
-        conditions.extend(["Chronic Gingivitis", "Early Periodontitis"])
-        actions.extend(["Full mouth periodontal probing", "Ultrasonic scaling and root planing", "Oral hygiene instruction"])
-        risks.extend(["Periodontal pocket deepening", "Alveolar bone loss"])
+    if any(k in sym_lower for k in ["pain", "night", "throbbing", "cold", "hot"]):
+        matched_category = "root-canal"
+        urgency = "high"
+    elif any(k in sym_lower for k in ["hole", "caries", "cavity", "food stuck"]):
+        matched_category = "cavity"
+        urgency = "moderate"
+    elif any(k in sym_lower for k in ["wisdom", "swelling", "loose", "broken", "severe", "fever", "abscess"]):
+        matched_category = "extraction"
+        urgency = "high"
+
+    if matched_category == "root-canal":
+        conditions = ["Acute Irreversible Pulpitis", "Apical Periodontitis", "Pulp Necrosis"]
+        actions = ["Vitality testing (cold/electric test)", "Periapical X-Ray", "Consider endodontic therapy"]
+        meds = [{"name": "Ibuprofen 400mg", "dosage": "Every 8 hours as needed", "duration": "3 days"}]
+    elif matched_category == "cavity":
+        conditions = ["Dental Caries (Dentin involved)", "Reversible Pulpitis", "Enamel Demineralization"]
+        actions = ["Visual & tactile examination", "Bitewing radiograph", "Composite resin restoration"]
+        meds = [{"name": "Fluoride mouthrinse 0.05%", "dosage": "Once daily before sleep", "duration": "30 days"}]
+    elif matched_category == "extraction":
+        conditions = ["Severe Coronal Destruction", "Impacted Third Molar", "Localized Abscess"]
+        actions = ["Surgical evaluation", "Panoramic / CBCT radiograph", "Socket debridement"]
+        meds = [{"name": "Amoxicillin 500mg", "dosage": "Three times daily", "duration": "5 days"}]
     else:
-        urgency = "medium"
-        conditions.extend(["Dental Caries", "Localized Pulpitis"])
-        actions.extend(["Visual & tactile examination", "Bitewing radiographs", "Pulp vitality testing"])
-        risks.extend(["Cavitation progression"])
+        conditions = ["Routine Checkup Findings", "Gingivitis", "Dentin Hypersensitivity"]
+        actions = ["Ultrasonic scaling and polishing", "Review brushing technique", "Recall in 6 months"]
+        meds = [{"name": "Chlorhexidine 0.12% Mouthwash", "dosage": "Rinse 15ml twice daily", "duration": "7 days"}]
 
     return {
+        "differentialDiagnosis": conditions,
+        "recommendedProcedures": actions,
+        "suggestedMedications": meds,
+        "patientPostCareInstructions": [
+            "Avoid chewing hard or excessively hot/cold foods on the affected quadrant.",
+            "Maintain gentle interdental flossing and soft-bristled tooth brushing.",
+            "Seek immediate emergency care if facial swelling or fever develops."
+        ],
+        "urgencyLevel": urgency,
         "potentialConditions": conditions,
         "recommendedActions": actions,
-        "urgencyLevel": urgency,
-        "riskFactors": risks or ["Poor oral hygiene", "Delay in treatment"],
         "disclaimer": DISCLAIMER_TEXT
     }
 
 
 async def analyze_symptoms(request: SymptomAnalysisRequest) -> Dict[str, Any]:
     """Analyzes dental symptoms using Gemini with resilient clinical fallback."""
+    med_history = getattr(request, "medicalHistory", None) or getattr(request, "patientHistory", None) or "None reported"
+    current_meds = getattr(request, "currentMedications", None) or getattr(request, "medications", None) or "None"
+    teeth_nums = getattr(request, "teethNumbers", None) or "Unspecified"
+
     prompt = (
-        f"You are a clinical dental AI decision support assistant. Analyze the following patient symptoms:\n"
-        f"Symptoms: {request.symptoms}\n"
-        f"Patient Medical History: {request.patientHistory or 'None noted'}\n"
-        f"Current Medications: {request.currentMedications or 'None'}\n\n"
-        f"Respond ONLY with a valid JSON object with these exact keys:\n"
-        f"- potentialConditions: list of strings (differential diagnoses)\n"
-        f"- recommendedActions: list of strings (clinical next steps, diagnostic tests)\n"
-        f"- urgencyLevel: one of 'low', 'medium', 'high', 'emergency'\n"
-        f"- riskFactors: list of strings\n"
-        f"- disclaimer: string"
+        f"You are an expert dental clinical decision support AI for DentCare clinic.\n"
+        f"Analyze these patient parameters:\n"
+        f"- Patient Age: {getattr(request, 'patientAge', 'Adult')}\n"
+        f"- Teeth Numbers (Universal): {teeth_nums}\n"
+        f"- Reported Symptoms: \"{request.symptoms}\"\n"
+        f"- Pertinent Medical History: \"{med_history}\"\n"
+        f"- Current Medications: \"{current_meds}\"\n\n"
+        f"Provide a structured clinical suggestion in valid JSON with these exact keys:\n"
+        f"\"differentialDiagnosis\" (array of 2-3 possible conditions),\n"
+        f"\"recommendedProcedures\" (array of procedures),\n"
+        f"\"suggestedMedications\" (array of objects with name, dosage, duration),\n"
+        f"\"patientPostCareInstructions\" (array of bullet points),\n"
+        f"\"urgencyLevel\" (\"low\", \"moderate\", \"high\", or \"emergency\")"
     )
 
     raw_response = await gemini_client.generate_clinical_analysis(prompt)
     if raw_response:
         try:
-            # Clean markdown codeblocks if model included ```json ... ```
             clean_text = raw_response.strip()
             if clean_text.startswith("```"):
                 clean_text = clean_text.split("\n", 1)[1]
@@ -73,12 +90,14 @@ async def analyze_symptoms(request: SymptomAnalysisRequest) -> Dict[str, Any]:
                 clean_text = clean_text.rsplit("\n", 1)[0]
             parsed = json.loads(clean_text)
             parsed["disclaimer"] = DISCLAIMER_TEXT
-            return {"success": True, "analysis": parsed}
+            parsed["potentialConditions"] = parsed.get("differentialDiagnosis", [])
+            parsed["recommendedActions"] = parsed.get("recommendedProcedures", [])
+            return {"success": True, "source": "gemini-1.5-flash", "data": parsed, "analysis": parsed}
         except Exception as e:
             logger.warning("Failed to parse Gemini response as JSON: %s. Using fallback.", e)
 
     fallback = get_fallback_symptom_analysis(request.symptoms)
-    return {"success": True, "analysis": fallback}
+    return {"success": True, "source": "dentcare-clinical-rule-engine", "data": fallback, "analysis": fallback}
 
 
 async def get_treatment_suggestions(request: TreatmentSuggestionRequest) -> Dict[str, Any]:

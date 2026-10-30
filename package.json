@@ -1,29 +1,24 @@
 {
   "name": "dentcare",
-  "version": "1.0.0",
-  "description": "DentCare - Dental Clinic Appointment, Treatment History & X-Ray Vault Management System",
+  "version": "2.0.0",
+  "description": "DentCare - Dental Clinic Management System (FastAPI + React)",
   "private": true,
   "scripts": {
-    "dev": "concurrently \"npm run server\" \"npm run client\"",
-    "server": "cd server && npm run dev",
-    "client": "cd client && npm run dev",
-    "install-all": "npm install && cd server && npm install && cd ../client && npm install",
-    "build": "cd client && npm run build",
-    "start": "cd server && npm start",
-    "seed": "cd server && node seeds/seed.js",
-    "test": "cd server && npm test"
+    "dev": "concurrently \"npm run backend\" \"npm run frontend\"",
+    "backend": "cd backend && .\\.venv\\Scripts\\python.exe -m uvicorn app.main:app --reload --port 8000",
+    "frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "test": "cd backend && .\\.venv\\Scripts\\pytest.exe"
   },
-  "dependencies": {
-    "concurrently": "^8.2.2",
-    "docx": "^9.11.0"
+  "devDependencies": {
+    "concurrently": "^8.2.2"
   },
   "keywords": [
     "dental",
     "clinic",
-    "appointment",
-    "healthcare",
-    "xray",
-    "patient-management"
+    "fastapi",
+    "react",
+    "mongodb"
   ],
   "author": "DentCare Team",
   "license": "MIT"

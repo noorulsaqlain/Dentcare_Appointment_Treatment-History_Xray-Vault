@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, Request, status
+from typing import Optional
+from fastapi import APIRouter, Depends, Request, status, Query
 from pymongo.asynchronous.database import AsyncDatabase
 from app.database.connection import get_database
 from app.api.deps import get_current_user, require_roles
@@ -8,6 +9,28 @@ from app.services import treatment_service
 router = APIRouter(prefix="/treatments", tags=["Treatments"])
 
 
+@router.get("", status_code=status.HTTP_200_OK)
+@router.get("/", status_code=status.HTTP_200_OK, include_in_schema=False)
+async def list_treatments(
+    patient: Optional[str] = Query(None),
+    dentist: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=0),
+    current_user: dict = Depends(require_roles("admin", "dentist")),
+    db: AsyncDatabase = Depends(get_database)
+):
+    return await treatment_service.get_treatments(
+        db=db,
+        user=current_user,
+        patient_id=patient,
+        dentist_id=dentist,
+        status_filter=status,
+        page=page,
+        limit=limit
+    )
+
+
 @router.get("/patient/{patient_id}", status_code=status.HTTP_200_OK)
 async def get_patient_treatments(
     patient_id: str,
@@ -15,6 +38,15 @@ async def get_patient_treatments(
     db: AsyncDatabase = Depends(get_database)
 ):
     return await treatment_service.get_patient_treatments(db, patient_id, current_user)
+
+
+@router.get("/{treatment_id}", status_code=status.HTTP_200_OK)
+async def get_treatment(
+    treatment_id: str,
+    current_user: dict = Depends(require_roles("admin", "dentist")),
+    db: AsyncDatabase = Depends(get_database)
+):
+    return await treatment_service.get_treatment_by_id(db, treatment_id, current_user)
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)

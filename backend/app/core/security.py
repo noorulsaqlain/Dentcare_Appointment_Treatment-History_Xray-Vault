@@ -1,21 +1,26 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from passlib.context import CryptContext
-from jose import jwt, JWTError
+import bcrypt
+import jwt
+from jwt.exceptions import PyJWTError
 from app.core.config import settings
-
-# Password hashing configuration (10 rounds bcrypt, matching Node bcrypt.hash(password, 10))
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifies a plain password against an existing bcrypt hash."""
-    return pwd_context.verify(plain_password, hashed_password)
+    try:
+        return bcrypt.checkpw(
+            plain_password.encode("utf-8"),
+            hashed_password.encode("utf-8")
+        )
+    except Exception:
+        return False
 
 
 def get_password_hash(password: str) -> str:
-    """Hashes a password with bcrypt (10 rounds)."""
-    return pwd_context.hash(password)
+    """Hashes a password with bcrypt (12 rounds matching original database)."""
+    salt = bcrypt.gensalt(rounds=12)
+    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
 
 
 def create_access_token(
@@ -45,7 +50,7 @@ def create_access_token(
 
 
 def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
-    """Decodes and validates a JWT token."""
+    """Decodes and validates a JWT token using PyJWT."""
     try:
         payload = jwt.decode(
             token,
@@ -53,5 +58,5 @@ def decode_access_token(token: str) -> Optional[Dict[str, Any]]:
             algorithms=[settings.JWT_ALGORITHM]
         )
         return payload
-    except JWTError:
+    except PyJWTError:
         return None

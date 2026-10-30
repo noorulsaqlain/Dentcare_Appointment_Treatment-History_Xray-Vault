@@ -16,12 +16,13 @@ async def generate_patient_id(db: AsyncDatabase) -> str:
     
     # Find latest patient for today matching prefix
     latest = await db.patients.find_one(
-        {"patientId": {"$regex": f"^{prefix}"}},
-        sort=[("patientId", -1)]
+        {"$or": [{"patientNumber": {"$regex": f"^{prefix}"}}, {"patientId": {"$regex": f"^{prefix}"}}]},
+        sort=[("createdAt", -1)]
     )
-    if latest and "patientId" in latest:
+    if latest:
+        num_str = latest.get("patientNumber") or latest.get("patientId") or ""
         try:
-            seq_part = latest["patientId"].split("-")[-1]
+            seq_part = num_str.split("-")[-1]
             next_num = int(seq_part) + 1
         except Exception:
             next_num = 1
@@ -35,8 +36,8 @@ def build_clinic_filter(user: Dict[str, Any], base_filter: Optional[Dict[str, An
     """Enforces multi-tenant clinic isolation."""
     query = base_filter.copy() if base_filter else {}
     clinic_id = user.get("clinicId")
-    if clinic_id and ObjectId.is_valid(clinic_id):
-        query["clinicId"] = ObjectId(clinic_id)
+    if clinic_id:
+        query["clinicId"] = clinic_id
     return query
 
 
@@ -59,9 +60,12 @@ async def get_patients(
     if search:
         search_regex = {"$regex": re.escape(search), "$options": "i"}
         query["$or"] = [
+            {"firstName": search_regex},
+            {"lastName": search_regex},
             {"name": search_regex},
             {"phone": search_regex},
             {"email": search_regex},
+            {"patientNumber": search_regex},
             {"patientId": search_regex}
         ]
 
@@ -72,7 +76,16 @@ async def get_patients(
         cursor = cursor.skip(skip).limit(limit)
 
     patients_raw = await cursor.to_list(length=limit if limit > 0 else None)
-    serialized = [serialize_doc(p) for p in patients_raw]
+    serialized = []
+    for p in patients_raw:
+        item = serialize_doc(p)
+        # Ensure fullName / name exists for UI
+        first = p.get("firstName", "")
+        last = p.get("lastName", "")
+        item["fullName"] = f"{first} {last}".strip() if (first or last) else p.get("name", "")
+        item["name"] = item["fullName"]
+        serialized.append(item)
+
     return {
         "success": True,
         "count": len(serialized),
@@ -80,14 +93,15 @@ async def get_patients(
         "pagination": {
             "page": page,
             "limit": limit,
-            "pages": (total + limit - 1) // limit if limit > 0 else 1
+            "totalPages": (total + limit - 1) // limit if limit > 0 else 1,
+            "total": total
         },
         "data": serialized
     }
 
 
 async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
-    """Retrieves a single patient along with appointments and treatments."""
+    """Retrieves a single patient along with counts and stats."""
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
@@ -96,14 +110,67 @@ async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, 
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    # Fetch associated treatments and appointments
-    treatments = await db.treatments.find({"patientId": ObjectId(patient_id)}).sort("createdAt", -1).to_list(length=50)
-    appointments = await db.appointments.find({"patientId": ObjectId(patient_id)}).sort("date", -1).to_list(length=50)
+    p_id = ObjectId(patient_id)
+    treatments_count = await db.treatments.count_documents({"$or": [{"patient": p_id}, {"patientId": p_id}]})
+    appointments_count = await db.appointments.count_documents({"$or": [{"patient": p_id}, {"patientId": p_id}]})
+    xrays_count = await db.xrays.count_documents({"$or": [{"patient": p_id}, {"patientId": p_id}]})
 
     res = serialize_doc(patient)
-    res["treatments"] = [serialize_doc(t) for t in treatments]
-    res["appointments"] = [serialize_doc(a) for a in appointments]
+    first = patient.get("firstName", "")
+    last = patient.get("lastName", "")
+    res["fullName"] = f"{first} {last}".strip() if (first or last) else patient.get("name", "")
+    res["name"] = res["fullName"]
+    res["stats"] = {
+        "treatments": treatments_count,
+        "appointments": appointments_count,
+        "xrays": xrays_count
+    }
     return {"success": True, "data": res}
+
+
+async def get_patient_history(db: AsyncDatabase, patient_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Retrieves treatment history, past appointments, and radiographs for a patient."""
+    if not ObjectId.is_valid(patient_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
+
+    patient = await db.patients.find_one({"_id": ObjectId(patient_id)})
+    if not patient:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
+
+    p_id = ObjectId(patient_id)
+    treatments = await db.treatments.find({"$or": [{"patient": p_id}, {"patientId": p_id}]}).sort("createdAt", -1).to_list(length=100)
+    appointments = await db.appointments.find({"$or": [{"patient": p_id}, {"patientId": p_id}]}).sort("date", -1).to_list(length=100)
+    xrays = await db.xrays.find({"$or": [{"patient": p_id}, {"patientId": p_id}]}).sort("createdAt", -1).to_list(length=100)
+
+    # Populate dentist names
+    populated_treatments = []
+    for t in treatments:
+        doc = serialize_doc(t)
+        dentist_id = t.get("dentist") or t.get("dentistId")
+        if dentist_id and isinstance(dentist_id, ObjectId):
+            dent = await db.users.find_one({"_id": dentist_id}, {"name": 1, "specialization": 1})
+            if dent:
+                doc["dentist"] = serialize_doc(dent)
+        populated_treatments.append(doc)
+
+    populated_appointments = []
+    for a in appointments:
+        doc = serialize_doc(a)
+        dentist_id = a.get("dentist") or a.get("dentistId")
+        if dentist_id and isinstance(dentist_id, ObjectId):
+            dent = await db.users.find_one({"_id": dentist_id}, {"name": 1, "specialization": 1})
+            if dent:
+                doc["dentist"] = serialize_doc(dent)
+        populated_appointments.append(doc)
+
+    return {
+        "success": True,
+        "data": {
+            "treatments": populated_treatments,
+            "appointments": populated_appointments,
+            "xrays": [serialize_doc(x) for x in xrays]
+        }
+    }
 
 
 async def create_patient(
@@ -116,24 +183,33 @@ async def create_patient(
     patient_id_seq = await generate_patient_id(db)
     now = datetime.now(timezone.utc)
     
-    clinic_id = user.get("clinicId")
-    clinic_obj_id = ObjectId(clinic_id) if clinic_id and ObjectId.is_valid(clinic_id) else None
+    # Handle firstName & lastName or name
+    raw_name = data.name.strip() if data.name else ""
+    parts = raw_name.split(" ", 1)
+    first_name = parts[0]
+    last_name = parts[1] if len(parts) > 1 else ""
+
+    clinic_id = user.get("clinicId", "CLINIC-MAIN")
     dentist_obj_id = ObjectId(data.assignedDentist) if data.assignedDentist and ObjectId.is_valid(data.assignedDentist) else None
 
     patient_doc = {
+        "firstName": first_name,
+        "lastName": last_name,
+        "name": raw_name,
+        "patientNumber": patient_id_seq,
         "patientId": patient_id_seq,
-        "name": data.name,
         "email": data.email or "",
         "phone": data.phone,
         "dateOfBirth": data.dateOfBirth,
         "gender": data.gender,
         "address": data.address.model_dump() if data.address else {},
         "emergencyContact": data.emergencyContact.model_dump() if data.emergencyContact else {},
-        "medicalHistory": data.medicalHistory.model_dump() if data.medicalHistory else {
-            "allergies": [], "medications": [], "chronicConditions": [], "bloodGroup": "", "notes": ""
-        },
+        "medicalHistory": data.medicalHistory.notes if data.medicalHistory and data.medicalHistory.notes else "",
+        "allergies": data.medicalHistory.allergies if data.medicalHistory else [],
+        "bloodGroup": data.medicalHistory.bloodGroup if data.medicalHistory else "",
+        "registeredBy": ObjectId(user["id"]) if ObjectId.is_valid(user.get("id", "")) else None,
         "assignedDentist": dentist_obj_id,
-        "clinicId": clinic_obj_id,
+        "clinicId": clinic_id,
         "status": data.status,
         "createdAt": now,
         "updatedAt": now
@@ -144,15 +220,17 @@ async def create_patient(
 
     await log_audit_event(
         db=db,
-        action="CREATE",
+        action="CREATE_PATIENT",
         entity="Patient",
         entity_id=str(result.inserted_id),
         user=user,
-        details={"patientId": patient_id_seq, "name": data.name},
+        details={"patientNumber": patient_id_seq, "name": raw_name},
         ip_address=ip_address
     )
 
-    return {"success": True, "data": serialize_doc(patient_doc)}
+    res = serialize_doc(patient_doc)
+    res["fullName"] = raw_name
+    return {"success": True, "data": res}
 
 
 async def update_patient(
@@ -172,12 +250,12 @@ async def update_patient(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     update_data = data.model_dump(exclude_unset=True)
-    if "assignedDentist" in update_data and update_data["assignedDentist"]:
-        if ObjectId.is_valid(update_data["assignedDentist"]):
-            update_data["assignedDentist"] = ObjectId(update_data["assignedDentist"])
-        else:
-            del update_data["assignedDentist"]
-    
+    if "name" in update_data and update_data["name"]:
+        raw_name = update_data["name"].strip()
+        parts = raw_name.split(" ", 1)
+        update_data["firstName"] = parts[0]
+        update_data["lastName"] = parts[1] if len(parts) > 1 else ""
+
     update_data["updatedAt"] = datetime.now(timezone.utc)
 
     updated = await db.patients.find_one_and_update(
@@ -188,7 +266,7 @@ async def update_patient(
 
     await log_audit_event(
         db=db,
-        action="UPDATE",
+        action="UPDATE_PATIENT",
         entity="Patient",
         entity_id=patient_id,
         user=user,
@@ -196,7 +274,11 @@ async def update_patient(
         ip_address=ip_address
     )
 
-    return {"success": True, "data": serialize_doc(updated)}
+    res = serialize_doc(updated)
+    first = updated.get("firstName", "")
+    last = updated.get("lastName", "")
+    res["fullName"] = f"{first} {last}".strip() if (first or last) else updated.get("name", "")
+    return {"success": True, "data": res}
 
 
 async def delete_patient(
@@ -205,7 +287,7 @@ async def delete_patient(
     user: Dict[str, Any],
     ip_address: str = None
 ) -> Dict[str, Any]:
-    """Deletes or archives a patient record."""
+    """Deletes a patient record."""
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
@@ -218,11 +300,11 @@ async def delete_patient(
 
     await log_audit_event(
         db=db,
-        action="DELETE",
+        action="DELETE_PATIENT",
         entity="Patient",
         entity_id=patient_id,
         user=user,
-        details={"patientId": patient.get("patientId"), "name": patient.get("name")},
+        details={"patientNumber": patient.get("patientNumber")},
         ip_address=ip_address
     )
 
@@ -243,7 +325,12 @@ async def update_medical_history(
     query = build_clinic_filter(user, {"_id": ObjectId(patient_id)})
     updated = await db.patients.find_one_and_update(
         query,
-        {"$set": {"medicalHistory": data.model_dump(), "updatedAt": datetime.now(timezone.utc)}},
+        {"$set": {
+            "allergies": data.allergies,
+            "medicalHistory": data.notes or "",
+            "bloodGroup": data.bloodGroup or "",
+            "updatedAt": datetime.now(timezone.utc)
+        }},
         return_document=True
     )
     if not updated:
@@ -251,7 +338,7 @@ async def update_medical_history(
 
     await log_audit_event(
         db=db,
-        action="UPDATE",
+        action="UPDATE_PATIENT",
         entity="Patient",
         entity_id=patient_id,
         user=user,
