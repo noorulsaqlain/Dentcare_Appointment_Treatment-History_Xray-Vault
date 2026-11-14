@@ -6,6 +6,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.schemas.appointment import AppointmentCreateSchema, AppointmentUpdateSchema, AppointmentStatusUpdateSchema
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
+from app.services.record_access import clinic_scope, get_linked_patient, is_same_record_id
 
 
 def calculate_end_time(start_time_str: str, duration_mins: int = 30) -> str:
@@ -24,7 +25,8 @@ async def check_appointment_conflict(
     date_val: Any,
     start_time: str,
     end_time: str,
-    exclude_appointment_id: Optional[ObjectId] = None
+    exclude_appointment_id: Optional[ObjectId] = None,
+    clinic_id: Optional[str] = None,
 ) -> None:
     """
     Checks for overlapping appointments for the same dentist on the same date.
@@ -46,6 +48,7 @@ async def check_appointment_conflict(
         date_query = {"$gte": start_of_day, "$lte": end_of_day}
 
     query: Dict[str, Any] = {
+        "clinicId": clinic_id,
         "$or": [{"dentist": dentist_id}, {"dentistId": dentist_id}],
         "date": date_query,
         "status": {"$in": ["scheduled", "confirmed"]},
@@ -63,10 +66,10 @@ async def check_appointment_conflict(
         )
 
 
-async def get_dentists(db: AsyncDatabase) -> Dict[str, Any]:
+async def get_dentists(db: AsyncDatabase, user: Dict[str, Any]) -> Dict[str, Any]:
     """Retrieves active dentists for chairside assignment."""
     dentists = await db.users.find(
-        {"role": "dentist", "isActive": True},
+        clinic_scope(user, {"role": "dentist", "isActive": True}),
         {"name": 1, "email": 1, "specialization": 1, "phone": 1}
     ).to_list(length=100)
     serialized = [serialize_doc(d) for d in dentists]
@@ -83,26 +86,37 @@ async def get_appointments(
     status_filter: Optional[str] = None
 ) -> Dict[str, Any]:
     """Retrieves appointments matching filters with populated patient and dentist info."""
-    query: Dict[str, Any] = {}
+    filters: List[Dict[str, Any]] = [clinic_scope(user)]
 
-    clinic_id = user.get("clinicId", "CLINIC-MAIN")
-    query["clinicId"] = clinic_id
+    if user.get("role") == "patient":
+        linked_patient = await get_linked_patient(db, user)
+        if not linked_patient:
+            return {"success": True, "count": 0, "data": []}
+        if patient_id and not is_same_record_id(patient_id, linked_patient.get("_id")):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+        filters.append({"$or": [{"patient": linked_patient["_id"]}, {"patientId": linked_patient["_id"]}]})
+    elif user.get("role") == "dentist":
+        if not ObjectId.is_valid(user.get("id", "")):
+            return {"success": True, "count": 0, "data": []}
+        filters.append({"$or": [{"dentist": ObjectId(user["id"])}, {"dentistId": ObjectId(user["id"])}]})
 
     # Filter by date range
     if start_date and end_date:
         try:
             s_date = datetime.fromisoformat(start_date.replace("Z", "+00:00"))
             e_date = datetime.fromisoformat(end_date.replace("Z", "+00:00"))
-            query["date"] = {"$gte": s_date, "$lte": e_date}
+            filters.append({"date": {"$gte": s_date, "$lte": e_date}})
         except Exception:
             pass
 
     if status_filter:
-        query["status"] = status_filter
+        filters.append({"status": status_filter})
     if dentist_id and ObjectId.is_valid(dentist_id):
-        query["$or"] = [{"dentist": ObjectId(dentist_id)}, {"dentistId": ObjectId(dentist_id)}]
-    if patient_id and ObjectId.is_valid(patient_id):
-        query["$or"] = [{"patient": ObjectId(patient_id)}, {"patientId": ObjectId(patient_id)}]
+        filters.append({"$or": [{"dentist": ObjectId(dentist_id)}, {"dentistId": ObjectId(dentist_id)}]})
+    if patient_id and ObjectId.is_valid(patient_id) and user.get("role") != "patient":
+        filters.append({"$or": [{"patient": ObjectId(patient_id)}, {"patientId": ObjectId(patient_id)}]})
+
+    query: Dict[str, Any] = filters[0] if len(filters) == 1 else {"$and": filters}
 
     raw_appointments = await db.appointments.find(query).sort("date", 1).to_list(length=200)
 
@@ -112,7 +126,7 @@ async def get_appointments(
         serialized = serialize_doc(appt)
         pat_id = appt.get("patient") or appt.get("patientId")
         if pat_id and isinstance(pat_id, ObjectId):
-            pat = await db.patients.find_one({"_id": pat_id}, {"firstName": 1, "lastName": 1, "name": 1, "phone": 1, "email": 1})
+            pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}), {"firstName": 1, "lastName": 1, "name": 1, "phone": 1, "email": 1, "allergies": 1})
             if pat:
                 pat_ser = serialize_doc(pat)
                 first = pat.get("firstName", "")
@@ -122,7 +136,7 @@ async def get_appointments(
 
         dent_id = appt.get("dentist") or appt.get("dentistId")
         if dent_id and isinstance(dent_id, ObjectId):
-            dent = await db.users.find_one({"_id": dent_id}, {"name": 1, "specialization": 1})
+            dent = await db.users.find_one(clinic_scope(user, {"_id": dent_id}), {"name": 1, "specialization": 1})
             if dent:
                 serialized["dentist"] = serialize_doc(dent)
         results.append(serialized)
@@ -139,20 +153,28 @@ async def get_appointment_by_id(db: AsyncDatabase, appointment_id: str, user: Di
     if not ObjectId.is_valid(appointment_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
-    appt = await db.appointments.find_one({"_id": ObjectId(appointment_id)})
+    appt = await db.appointments.find_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
     if not appt:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+
+    if user.get("role") == "patient":
+        linked_patient = await get_linked_patient(db, user)
+        appointment_patient_id = appt.get("patient") or appt.get("patientId")
+        if not linked_patient or not is_same_record_id(appointment_patient_id, linked_patient.get("_id")):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+    elif user.get("role") == "dentist" and not is_same_record_id(appt.get("dentist") or appt.get("dentistId"), user.get("id")):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
     serialized = serialize_doc(appt)
     pat_id = appt.get("patient") or appt.get("patientId")
     if pat_id and isinstance(pat_id, ObjectId):
-        pat = await db.patients.find_one({"_id": pat_id})
+        pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}))
         if pat:
             serialized["patient"] = serialize_doc(pat)
 
     dent_id = appt.get("dentist") or appt.get("dentistId")
     if dent_id and isinstance(dent_id, ObjectId):
-        dent = await db.users.find_one({"_id": dent_id}, {"name": 1, "specialization": 1})
+        dent = await db.users.find_one(clinic_scope(user, {"_id": dent_id}), {"name": 1, "specialization": 1})
         if dent:
             serialized["dentist"] = serialize_doc(dent)
 
@@ -169,17 +191,25 @@ async def create_appointment(
     if not ObjectId.is_valid(data.patientId):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
 
-    patient = await db.patients.find_one({"_id": ObjectId(data.patientId)})
+    clinic_id = user.get("clinicId")
+    if not clinic_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is not assigned to a clinic")
+    patient = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(data.patientId)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     # Resolve dentist
-    if data.dentistId and ObjectId.is_valid(data.dentistId):
-        dentist_id = ObjectId(data.dentistId)
-    elif user.get("role") == "dentist":
+    if user.get("role") == "dentist":
         dentist_id = ObjectId(user["id"])
+    elif data.dentistId:
+        if not ObjectId.is_valid(data.dentistId):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
+        dentist = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(data.dentistId), "role": "dentist", "isActive": True}))
+        if not dentist:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dentist not found")
+        dentist_id = dentist["_id"]
     else:
-        first_dentist = await db.users.find_one({"role": "dentist", "isActive": True})
+        first_dentist = await db.users.find_one(clinic_scope(user, {"role": "dentist", "isActive": True}))
         if first_dentist:
             dentist_id = first_dentist["_id"]
         else:
@@ -201,10 +231,10 @@ async def create_appointment(
         dentist_id=dentist_id,
         date_val=parsed_date,
         start_time=data.startTime,
-        end_time=end_time
+        end_time=end_time,
+        clinic_id=str(clinic_id),
     )
 
-    clinic_id = user.get("clinicId", "CLINIC-MAIN")
     now = datetime.now(timezone.utc)
 
     appointment_doc = {
@@ -254,21 +284,52 @@ async def update_appointment(
     if not ObjectId.is_valid(appointment_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
+    existing = await db.appointments.find_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+    if user.get("role") == "dentist" and not is_same_record_id(existing.get("dentist") or existing.get("dentistId"), user.get("id")):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+
     update_fields = data.model_dump(exclude_unset=True)
     if "dentistId" in update_fields and update_fields["dentistId"]:
-        if ObjectId.is_valid(update_fields["dentistId"]):
-            update_fields["dentist"] = ObjectId(update_fields["dentistId"])
-            update_fields["dentistId"] = ObjectId(update_fields["dentistId"])
+        if not ObjectId.is_valid(update_fields["dentistId"]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
+        dentist = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(update_fields["dentistId"]), "role": "dentist", "isActive": True}))
+        if not dentist:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dentist not found")
+        if user.get("role") == "dentist" and not is_same_record_id(dentist["_id"], user.get("id")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dentists can only keep appointments on their own schedule")
+        update_fields["dentist"] = dentist["_id"]
+        update_fields["dentistId"] = dentist["_id"]
     if "date" in update_fields and update_fields["date"]:
         try:
             update_fields["date"] = datetime.fromisoformat(update_fields["date"].replace("Z", "+00:00"))
         except Exception:
             pass
 
-    update_fields["updatedAt"] = datetime.now(timezone.utc)
+    new_dentist = update_fields.get("dentistId") or existing.get("dentistId") or existing.get("dentist")
+    if isinstance(new_dentist, str) and ObjectId.is_valid(new_dentist):
+        new_dentist = ObjectId(new_dentist)
+    new_date = update_fields.get("date", existing.get("date"))
+    if isinstance(new_date, str):
+        try:
+            new_date = datetime.fromisoformat(new_date.replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid appointment date")
+    start_time = update_fields.get("startTime", existing.get("startTime"))
+    end_time = update_fields.get("endTime") or calculate_end_time(start_time, update_fields.get("duration", existing.get("duration", 30)))
+    if end_time <= start_time:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="End time must be after start time")
+    if any(key in update_fields for key in ("date", "startTime", "endTime", "duration", "dentistId")):
+        await check_appointment_conflict(
+            db, new_dentist, new_date, start_time, end_time,
+            exclude_appointment_id=ObjectId(appointment_id),
+            clinic_id=str(user["clinicId"]),
+        )
+    update_fields.update({"endTime": end_time, "updatedAt": datetime.now(timezone.utc)})
 
     updated = await db.appointments.find_one_and_update(
-        {"_id": ObjectId(appointment_id)},
+        clinic_scope(user, {"_id": ObjectId(appointment_id)}),
         {"$set": update_fields},
         return_document=True
     )
@@ -299,6 +360,19 @@ async def update_appointment_status(
     if not ObjectId.is_valid(appointment_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
+    existing = await db.appointments.find_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
+    if not existing:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+    if user.get("role") == "dentist" and not is_same_record_id(existing.get("dentist") or existing.get("dentistId"), user.get("id")):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+    current_status = existing.get("status", "scheduled")
+    allowed_transitions = {
+        "scheduled": {"confirmed", "cancelled", "no-show"},
+        "confirmed": {"completed", "cancelled", "no-show"},
+    }
+    if data.status not in allowed_transitions.get(current_status, set()):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot move an appointment from {current_status} to {data.status}")
+
     update_fields: Dict[str, Any] = {
         "status": data.status,
         "updatedAt": datetime.now(timezone.utc)
@@ -307,7 +381,7 @@ async def update_appointment_status(
         update_fields["cancellationReason"] = data.cancellationReason
 
     updated = await db.appointments.find_one_and_update(
-        {"_id": ObjectId(appointment_id)},
+        clinic_scope(user, {"_id": ObjectId(appointment_id)}),
         {"$set": update_fields},
         return_document=True
     )
@@ -337,11 +411,13 @@ async def delete_appointment(
     if not ObjectId.is_valid(appointment_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
-    appt = await db.appointments.find_one({"_id": ObjectId(appointment_id)})
+    appt = await db.appointments.find_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
     if not appt:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+    if user.get("role") == "dentist" and not is_same_record_id(appt.get("dentist") or appt.get("dentistId"), user.get("id")):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
-    await db.appointments.delete_one({"_id": ObjectId(appointment_id)})
+    await db.appointments.delete_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
 
     await log_audit_event(
         db=db,

@@ -1,26 +1,7 @@
 import pytest
-from app.core.security import verify_password, get_password_hash, create_access_token, decode_access_token
+from tests.conftest import create_test_clerk_token
 from app.services.appointment_service import calculate_end_time
-from datetime import datetime, timezone
-
-
-def test_password_hashing():
-    pwd = "SecurePassword123!"
-    hashed = get_password_hash(pwd)
-    assert hashed != pwd
-    assert verify_password(pwd, hashed) is True
-    assert verify_password("WrongPassword", hashed) is False
-
-
-def test_jwt_token_roundtrip():
-    token = create_access_token(user_id="60d5ec49f1b2c82e88a12345", role="dentist", clinic_id="60d5ec49f1b2c82e88a67890")
-    payload = decode_access_token(token)
-    assert payload is not None
-    assert payload["id"] == "60d5ec49f1b2c82e88a12345"
-    assert payload["role"] == "dentist"
-    assert payload["clinicId"] == "60d5ec49f1b2c82e88a67890"
-    assert "exp" in payload
-    assert "iat" in payload
+import app.database.connection as database_connection
 
 
 def test_appointment_end_time_calculation():
@@ -30,18 +11,8 @@ def test_appointment_end_time_calculation():
 
 
 @pytest.mark.asyncio
-async def test_error_parity_validation_400(async_client):
-    """Verifies that invalid requests return 400 Bad Request with Express error shape."""
-    response = await async_client.post("/api/auth/login", json={"email": "not-an-email"})
-    assert response.status_code == 400
-    data = response.json()
-    assert data["success"] is False
-    assert "error" in data
-
-
-@pytest.mark.asyncio
 async def test_error_parity_unauthorized_401(async_client):
-    """Verifies that protected routes without token return 401 with exact Express message."""
+    """Verifies that protected routes without token return 401 with standard error shape."""
     response = await async_client.get("/api/auth/me")
     assert response.status_code == 401
     data = response.json()
@@ -50,18 +21,28 @@ async def test_error_parity_unauthorized_401(async_client):
 
 
 @pytest.mark.asyncio
-async def test_health_check_endpoint(async_client):
+async def test_health_check_endpoint(async_client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(database_connection, "db", None)
+    monkeypatch.setattr(database_connection, "database_ready", False)
+    monkeypatch.setattr(database_connection, "connection_failure_category", "dns_error")
+    monkeypatch.setattr(database_connection, "ensure_mongo_connection", AsyncMock(return_value=None))
     response = await async_client.get("/api/health")
-    assert response.status_code == 200
+    assert response.status_code == 503
     data = response.json()
-    assert data["status"] == "healthy"
+    assert data["status"] == "unhealthy"
+    assert data["database"] == "unavailable"
+    assert data["reason"] == "dns_error"
+    assert data["checkedAt"]
+    assert set(data) == {"status", "database", "reason", "checkedAt"}
 
 
 @pytest.mark.asyncio
 async def test_ai_fallback_analysis(async_client):
     """Verifies clinical decision support works with fallback without requiring external API key."""
-    # Create a valid token to authenticate
-    token = create_access_token(user_id="60d5ec49f1b2c82e88a12345", role="dentist")
+    # Create a valid Clerk token to authenticate as dentist
+    token = create_test_clerk_token(sub="user_dentist_123")
     headers = {"Authorization": f"Bearer {token}"}
     response = await async_client.post(
         "/api/ai/analyze-symptoms",

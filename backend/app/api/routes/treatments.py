@@ -16,8 +16,8 @@ async def list_treatments(
     dentist: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=0),
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    limit: int = Query(10, ge=1, le=100),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     return await treatment_service.get_treatments(
@@ -43,7 +43,7 @@ async def get_patient_treatments(
 @router.get("/{treatment_id}", status_code=status.HTTP_200_OK)
 async def get_treatment(
     treatment_id: str,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     return await treatment_service.get_treatment_by_id(db, treatment_id, current_user)
@@ -54,7 +54,7 @@ async def get_treatment(
 async def create_treatment(
     data: TreatmentCreateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -66,7 +66,7 @@ async def update_treatment(
     treatment_id: str,
     data: TreatmentUpdateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -77,7 +77,7 @@ async def update_treatment(
 async def delete_treatment(
     treatment_id: str,
     request: Request,
-    current_user: dict = Depends(require_roles("admin")),
+    current_user: dict = Depends(require_roles("administrator")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None

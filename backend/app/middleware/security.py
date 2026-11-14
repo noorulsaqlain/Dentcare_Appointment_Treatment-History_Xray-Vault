@@ -1,5 +1,6 @@
 import time
 import uuid
+import re
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
@@ -30,7 +31,8 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
     Also measures response duration in X-Response-Time.
     """
     async def dispatch(self, request: Request, call_next) -> Response:
-        request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+        provided_request_id = request.headers.get("X-Request-ID", "")
+        request_id = provided_request_id if re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", provided_request_id) else str(uuid.uuid4())
         request.state.request_id = request_id
         start_time = time.perf_counter()
         

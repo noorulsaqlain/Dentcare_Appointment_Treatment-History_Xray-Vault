@@ -40,7 +40,7 @@ async def analyze_symptoms_route(
     analysis = res.get("analysis") or res.get("data")
     return {
         "success": True,
-        "source": "dentcare-clinical-ai-engine",
+        "source": res.get("source", "dentcare-clinical-rule-engine"),
         "data": analysis,
         "analysis": analysis
     }

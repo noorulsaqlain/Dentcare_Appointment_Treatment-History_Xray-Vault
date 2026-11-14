@@ -1,23 +1,32 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
 from bson import ObjectId
-from pymongo import AsyncMongoClient
 from app.core.config import settings
-from app.core.security import get_password_hash
+from app.database.connection import close_mongo_connection, connect_to_mongo, get_database
+
+
+async def insert_seed_record(collection, query, document):
+    """Insert demo data once without deleting or overwriting live records."""
+    await collection.update_one(query, {"$setOnInsert": document}, upsert=True)
+    return await collection.find_one(query)
 
 
 async def seed_database():
-    print(f"Connecting to MongoDB at {settings.MONGO_URI}...")
-    client = AsyncMongoClient(settings.MONGO_URI)
-    db = client[settings.DB_NAME]
+    if settings.ENVIRONMENT.lower() == "production":
+        raise RuntimeError("Demo seeding is disabled in production.")
+    if not settings.DB_NAME.lower().endswith(("_demo", "_test")):
+        raise RuntimeError("Demo seeding requires DATABASE_NAME to end with _demo or _test.")
 
-    print("Cleaning existing collections...")
-    await db.users.delete_many({})
-    await db.patients.delete_many({})
-    await db.appointments.delete_many({})
-    await db.treatments.delete_many({})
-    await db.xrays.delete_many({})
-    await db.audit_logs.delete_many({})
+    await connect_to_mongo()
+    try:
+        await _seed_data()
+    finally:
+        await close_mongo_connection()
+
+
+async def _seed_data():
+    print("Connecting to MongoDB...")
+    db = get_database()
 
     now = datetime.now(timezone.utc)
     clinic_id = "CLINIC-MAIN"
@@ -32,8 +41,8 @@ async def seed_database():
             "_id": admin_id,
             "name": "Dr. Sarah Admin",
             "email": "admin@dentcare.com",
-            "password": get_password_hash("Admin@123456"),
-            "role": "admin",
+            "role": "administrator",
+            "status": "active",
             "phone": "+1 (555) 100-2000",
             "specialization": "Clinical Director",
             "avatar": "default-avatar.png",
@@ -46,8 +55,8 @@ async def seed_database():
             "_id": dentist_id,
             "name": "Dr. Marcus Vance",
             "email": "dentist@dentcare.com",
-            "password": get_password_hash("Dentist@123456"),
             "role": "dentist",
+            "status": "active",
             "phone": "+1 (555) 100-2001",
             "specialization": "Endodontics & Restorative",
             "avatar": "default-avatar.png",
@@ -60,8 +69,8 @@ async def seed_database():
             "_id": receptionist_id,
             "name": "Emily Watson",
             "email": "receptionist@dentcare.com",
-            "password": get_password_hash("Receptionist@123456"),
             "role": "receptionist",
+            "status": "active",
             "phone": "+1 (555) 100-2002",
             "specialization": "Front Desk Coordinator",
             "avatar": "default-avatar.png",
@@ -71,7 +80,13 @@ async def seed_database():
             "updatedAt": now
         }
     ]
-    await db.users.insert_many(users)
+    seeded_users = {}
+    for user in users:
+        seeded = await insert_seed_record(db.users, {"email": user["email"]}, user)
+        seeded_users[user["email"]] = seeded["_id"]
+    admin_id = seeded_users["admin@dentcare.com"]
+    dentist_id = seeded_users["dentist@dentcare.com"]
+    receptionist_id = seeded_users["receptionist@dentcare.com"]
 
     print("Seeding Patients...")
     p1_id = ObjectId()
@@ -142,12 +157,16 @@ async def seed_database():
             "updatedAt": now
         }
     ]
-    await db.patients.insert_many(patients)
+    for patient in patients:
+        await insert_seed_record(db.patients, {"patientNumber": patient["patientNumber"]}, patient)
+    p1_id = (await db.patients.find_one({"patientNumber": "PT-20261030-0001"}))["_id"]
+    p2_id = (await db.patients.find_one({"patientNumber": "PT-20261030-0002"}))["_id"]
 
     print("Seeding Appointments...")
     tomorrow = now + timedelta(days=1)
     appointments = [
         {
+            "seedKey": "dentcare-demo-appointment-john-doe",
             "patient": p1_id,
             "patientId": p1_id,
             "dentist": dentist_id,
@@ -165,6 +184,7 @@ async def seed_database():
             "updatedAt": now
         },
         {
+            "seedKey": "dentcare-demo-appointment-alice-smith",
             "patient": p2_id,
             "patientId": p2_id,
             "dentist": dentist_id,
@@ -182,11 +202,13 @@ async def seed_database():
             "updatedAt": now
         }
     ]
-    await db.appointments.insert_many(appointments)
+    for appointment in appointments:
+        await insert_seed_record(db.appointments, {"seedKey": appointment["seedKey"]}, appointment)
 
     print("Seeding Treatments...")
     treatments = [
         {
+            "seedKey": "dentcare-demo-treatment-john-doe-prophylaxis",
             "patient": p1_id,
             "patientId": p1_id,
             "dentist": dentist_id,
@@ -211,10 +233,10 @@ async def seed_database():
             "updatedAt": now - timedelta(days=14)
         }
     ]
-    await db.treatments.insert_many(treatments)
+    for treatment in treatments:
+        await insert_seed_record(db.treatments, {"seedKey": treatment["seedKey"]}, treatment)
 
     print("Database seeding completed successfully!")
-    await client.close()
 
 
 if __name__ == "__main__":

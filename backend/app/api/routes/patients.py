@@ -17,7 +17,7 @@ async def list_patients(
     sort: str = Query("createdAt"),
     order: str = Query("desc"),
     page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=0),
+    limit: int = Query(10, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
     db: AsyncDatabase = Depends(get_database)
 ):
@@ -39,7 +39,7 @@ async def list_patients(
 async def create_patient(
     data: PatientCreateSchema,
     request: Request,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -69,7 +69,7 @@ async def update_patient(
     patient_id: str,
     data: PatientUpdateSchema,
     request: Request,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -80,7 +80,7 @@ async def update_patient(
 async def delete_patient(
     patient_id: str,
     request: Request,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -92,7 +92,7 @@ async def update_patient_medical_history(
     patient_id: str,
     data: MedicalHistorySchema,
     request: Request,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None

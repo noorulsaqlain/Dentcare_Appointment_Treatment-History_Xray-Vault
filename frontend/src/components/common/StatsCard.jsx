@@ -1,37 +1,26 @@
 import React from 'react';
-import { FiTrendingUp, FiTrendingDown } from 'react-icons/fi';
+import { ArrowDownRight, ArrowUpRight } from 'lucide-react';
 
-const StatsCard = ({ title, value, icon: Icon, trend, trendValue, color = 'primary' }) => {
-  const colorStyles = {
-    primary: 'bg-primary-50 text-primary-600 border-primary-100',
-    secondary: 'bg-secondary-50 text-secondary-600 border-secondary-100',
-    success: 'bg-emerald-50 text-emerald-600 border-emerald-100',
-    warning: 'bg-amber-50 text-amber-600 border-amber-100',
-    danger: 'bg-rose-50 text-rose-600 border-rose-100',
-  };
-
-  const bgStyle = colorStyles[color] || colorStyles.primary;
-
-  return (
-    <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 hover:-translate-y-1 hover:shadow-md transition-all duration-300">
-      <div className="flex items-center justify-between mb-4">
-        <h3 className="text-slate-500 text-sm font-medium">{title}</h3>
-        <div className={`p-3 rounded-lg border ${bgStyle}`}>
-          {Icon && <Icon size={20} />}
-        </div>
-      </div>
-      <div className="flex flex-col gap-1">
-        <span className="text-3xl font-bold text-slate-800">{value}</span>
-        {trend && (
-          <div className={`flex items-center text-sm font-medium ${trend === 'up' ? 'text-emerald-600' : 'text-rose-600'}`}>
-            {trend === 'up' ? <FiTrendingUp className="mr-1" /> : <FiTrendingDown className="mr-1" />}
-            <span>{trendValue}</span>
-            <span className="text-slate-400 ml-1 font-normal">vs last month</span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+const tones = {
+  primary: 'bg-dental-mint text-dental-accent',
+  secondary: 'bg-dental-info-soft text-dental-info',
+  success: 'bg-dental-success-soft text-dental-success',
+  warning: 'bg-dental-warning-soft text-dental-warning',
+  danger: 'bg-dental-danger-soft text-dental-danger',
 };
+
+const StatsCard = ({ title, value, icon: Icon, trend, trendValue, color = 'primary', detail }) => (
+  <article className="panel surface-hover p-5 sm:p-6">
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <p className="text-sm font-medium text-dental-slate">{title}</p>
+        <p className="mt-3 text-3xl font-bold tracking-tight text-dental-deep">{value ?? '—'}</p>
+        {(detail || trendValue) && <p className="mt-2 text-xs text-dental-slate">{detail || trendValue}</p>}
+      </div>
+      {Icon && <span className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl ${tones[color] || tones.primary}`}><Icon size={21} strokeWidth={1.8} /></span>}
+    </div>
+    {trend && <div className={`mt-3 flex items-center gap-1 text-xs font-medium ${trend === 'up' ? 'text-dental-success' : 'text-dental-danger'}`}>{trend === 'up' ? <ArrowUpRight size={15} /> : <ArrowDownRight size={15} />}{trendValue}</div>}
+  </article>
+);
 
 export default StatsCard;

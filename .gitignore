@@ -4,6 +4,8 @@ node_modules/
 .pnp.js
 
 # Environment variables
+.env*
+!.env.example
 .env
 .env.local
 .env.development.local
@@ -42,6 +44,11 @@ coverage/
 .pytest_cache/
 .coverage
 htmlcov/
+/frontend/test-results/
+/frontend/playwright-report/
+
+# Documentation (excluded from git)
+docs/
 
 # Python
 .venv/

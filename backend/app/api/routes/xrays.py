@@ -12,11 +12,13 @@ from app.api.deps import get_current_user, require_roles
 from app.core.config import settings
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
+from app.services.record_access import clinic_scope, get_linked_patient, is_same_record_id
 
 router = APIRouter(prefix="/xrays", tags=["X-Ray Vault"])
 
 ALLOWED_MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/dicom", "application/dicom"}
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".dcm"}
+MAX_XRAY_UPLOAD_SIZE = 10 * 1024 * 1024
 
 
 def validate_file_magic_bytes(header: bytes) -> bool:
@@ -33,19 +35,29 @@ def validate_file_magic_bytes(header: bytes) -> bool:
     return False
 
 
+def verified_mime_type(header: bytes) -> Optional[str]:
+    kind = filetype.guess(header)
+    if kind is not None and kind.mime in ALLOWED_MIME_TYPES:
+        return kind.mime
+    if len(header) >= 132 and header[128:132] == b"DICM":
+        return "application/dicom"
+    return None
+
+
 @router.get("", status_code=status.HTTP_200_OK)
 @router.get("/", status_code=status.HTTP_200_OK, include_in_schema=False)
 async def list_xrays(
     patient: Optional[str] = Query(None),
     type: Optional[str] = Query(None),
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
-    query: Dict[str, Any] = {}
+    filters: list[Dict[str, Any]] = [clinic_scope(current_user)]
     if patient and ObjectId.is_valid(patient):
-        query["$or"] = [{"patient": ObjectId(patient)}, {"patientId": ObjectId(patient)}]
+        filters.append({"$or": [{"patient": ObjectId(patient)}, {"patientId": ObjectId(patient)}]})
     if type:
-        query["type"] = type
+        filters.append({"type": type})
+    query = filters[0] if len(filters) == 1 else {"$and": filters}
 
     raw_xrays = await db.xrays.find(query).sort("createdAt", -1).to_list(length=100)
     results = []
@@ -56,7 +68,7 @@ async def list_xrays(
         # Populate patient name
         pat_id = x.get("patient") or x.get("patientId")
         if pat_id and isinstance(pat_id, ObjectId):
-            pat = await db.patients.find_one({"_id": pat_id}, {"firstName": 1, "lastName": 1, "name": 1})
+            pat = await db.patients.find_one(clinic_scope(current_user, {"_id": pat_id}), {"firstName": 1, "lastName": 1, "name": 1})
             if pat:
                 serialized["patient"] = serialize_doc(pat)
         results.append(serialized)
@@ -71,33 +83,45 @@ async def upload_xray(
     patientId: Optional[str] = Form(None),
     patient: Optional[str] = Form(None),
     type: str = Form("bitewing"),
+    takenDate: Optional[str] = Form(None),
     notes: Optional[str] = Form(""),
+    findings: Optional[str] = Form(""),
     teethNumbers: Optional[str] = Form(None),
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     target_patient_id = patientId or patient
     if not target_patient_id or not ObjectId.is_valid(target_patient_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
 
-    pat_obj = await db.patients.find_one({"_id": ObjectId(target_patient_id)})
+    clinic_id = current_user.get("clinicId")
+    if not clinic_id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is not assigned to a clinic")
+    pat_obj = await db.patients.find_one(clinic_scope(current_user, {"_id": ObjectId(target_patient_id)}))
     if not pat_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     ext = os.path.splitext(file.filename)[1].lower() if file.filename else ""
-    if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_MIME_TYPES:
+    if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unsupported file type. Allowed: JPG, PNG, WEBP, DICOM"
         )
 
     # Read and validate size and magic bytes
-    content = await file.read()
-    if len(content) > settings.MAX_UPLOAD_SIZE_BYTES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds maximum 15MB limit")
+    content = await file.read(MAX_XRAY_UPLOAD_SIZE + 1)
+    if len(content) > MAX_XRAY_UPLOAD_SIZE:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File size exceeds maximum 10 MB limit")
 
-    if not validate_file_magic_bytes(content[:256]):
+    detected_mime = verified_mime_type(content[:256])
+    if not detected_mime:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File content does not match genuine image header")
+    extension_mime = {
+        ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+        ".webp": "image/webp", ".dcm": "application/dicom",
+    }[ext]
+    if detected_mime != extension_mime:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="File extension does not match its content")
 
     # Save into secure vault outside public static directory
     os.makedirs(settings.STORAGE_VAULT_DIR, exist_ok=True)
@@ -108,8 +132,6 @@ async def upload_xray(
         f.write(content)
 
     now = datetime.now(timezone.utc)
-    clinic_id = current_user.get("clinicId", "CLINIC-MAIN")
-
     xray_doc = {
         "patient": ObjectId(target_patient_id),
         "patientId": ObjectId(target_patient_id),
@@ -117,13 +139,15 @@ async def upload_xray(
         "clinicId": clinic_id,
         "type": type,
         "notes": notes or "",
+        "findings": findings or "",
+        "takenDate": takenDate or now.strftime("%Y-%m-%d"),
         "teethNumbers": teethNumbers,
         "originalFilename": file.filename,
         "storedFilename": stored_filename,
         "filePath": stored_path,
         "imageUrl": f"/api/xrays/{stored_filename}",
         "fileSize": len(content),
-        "mimeType": file.content_type,
+        "mimeType": detected_mime,
         "createdAt": now,
         "updatedAt": now
     }
@@ -150,13 +174,13 @@ async def upload_xray(
 @router.get("/{xray_id}", status_code=status.HTTP_200_OK)
 async def get_xray(
     xray_id: str,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     if not ObjectId.is_valid(xray_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
-    xray = await db.xrays.find_one({"_id": ObjectId(xray_id)})
+    xray = await db.xrays.find_one(clinic_scope(current_user, {"_id": ObjectId(xray_id)}))
     if not xray:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
@@ -168,14 +192,20 @@ async def get_xray(
 @router.get("/patient/{patient_id}", status_code=status.HTTP_200_OK)
 async def get_patient_xrays(
     patient_id: str,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(get_current_user),
     db: AsyncDatabase = Depends(get_database)
 ):
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
 
     p_id = ObjectId(patient_id)
-    raw_xrays = await db.xrays.find({"$or": [{"patient": p_id}, {"patientId": p_id}]}).sort("createdAt", -1).to_list(length=100)
+    if current_user.get("role") == "patient":
+        linked_patient = await get_linked_patient(db, current_user)
+        if not linked_patient or not is_same_record_id(p_id, linked_patient.get("_id")):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray records not found")
+    elif current_user.get("role") not in {"administrator", "dentist"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view X-Ray records")
+    raw_xrays = await db.xrays.find(clinic_scope(current_user, {"$or": [{"patient": p_id}, {"patientId": p_id}]})).sort("createdAt", -1).to_list(length=100)
     results = []
     for x in raw_xrays:
         serialized = serialize_doc(x)
@@ -196,9 +226,17 @@ async def stream_xray_file(
     if not ObjectId.is_valid(xray_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
-    xray = await db.xrays.find_one({"_id": ObjectId(xray_id)})
+    xray = await db.xrays.find_one(clinic_scope(current_user, {"_id": ObjectId(xray_id)}))
     if not xray or not os.path.exists(xray.get("filePath", "")):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray file not found")
+
+    if current_user.get("role") == "patient":
+        linked_patient = await get_linked_patient(db, current_user)
+        xray_patient_id = xray.get("patient") or xray.get("patientId")
+        if not linked_patient or not is_same_record_id(xray_patient_id, linked_patient.get("_id")):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray file not found")
+    elif current_user.get("role") not in {"administrator", "dentist"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view X-Ray files")
 
     ip_address = request.client.host if request.client else None
     await log_audit_event(
@@ -222,13 +260,13 @@ async def stream_xray_file(
 async def delete_xray(
     xray_id: str,
     request: Request,
-    current_user: dict = Depends(require_roles("admin", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     if not ObjectId.is_valid(xray_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
-    xray = await db.xrays.find_one({"_id": ObjectId(xray_id)})
+    xray = await db.xrays.find_one(clinic_scope(current_user, {"_id": ObjectId(xray_id)}))
     if not xray:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
@@ -238,7 +276,7 @@ async def delete_xray(
         except Exception:
             pass
 
-    await db.xrays.delete_one({"_id": ObjectId(xray_id)})
+    await db.xrays.delete_one(clinic_scope(current_user, {"_id": ObjectId(xray_id)}))
 
     ip_address = request.client.host if request.client else None
     await log_audit_event(

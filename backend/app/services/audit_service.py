@@ -21,23 +21,32 @@ async def log_audit_event(
     Persists an audit log entry for HIPAA/SOC2 compliance and administrative oversight.
     """
     try:
-        user_obj_id = ObjectId(user["id"]) if ObjectId.is_valid(user.get("id", "")) else None
+        raw_user_id = user.get("id") or user.get("_id")
+        if isinstance(raw_user_id, ObjectId):
+            user_obj_id = raw_user_id
+        elif ObjectId.is_valid(str(raw_user_id or "")):
+            user_obj_id = ObjectId(str(raw_user_id))
+        else:
+            user_obj_id = None
         clinic_id = user.get("clinicId")
-        clinic_obj_id = ObjectId(clinic_id) if clinic_id and ObjectId.is_valid(clinic_id) else None
+        created_at = datetime.now(timezone.utc)
 
         audit_entry = {
             "action": action,
             "entity": entity,
             "entityId": str(entity_id),
             "userId": user_obj_id,
+            "performedBy": user_obj_id,
             "userName": user.get("name", "Unknown"),
             "userRole": user.get("role", "Unknown"),
-            "clinicId": clinic_obj_id,
+            "role": user.get("role", "Unknown"),
+            "clinicId": str(clinic_id) if clinic_id else None,
             "details": details or {},
             "ipAddress": ip_address,
             "userAgent": user_agent,
-            "timestamp": datetime.now(timezone.utc)
+            "timestamp": created_at,
+            "createdAt": created_at,
         }
         await db.audit_logs.insert_one(audit_entry)
-    except Exception as e:
-        logger.error("Failed to write audit log event: %s", e)
+    except Exception as exc:
+        logger.error("Failed to write audit log event (%s)", type(exc).__name__)

@@ -168,10 +168,11 @@ DentCare/
 - **Python** >= 3.11 ([Download](https://python.org/))
 - **Node.js** >= 18.x ([Download](https://nodejs.org/))
 - **MongoDB** >= 6.x (Local service or [MongoDB Atlas](https://www.mongodb.com/atlas))
+- A Clerk application with matching frontend publishable and backend issuer/JWKS settings
 
 ### Quick Start (Monorepo)
 
-From the project root:
+Configure the Clerk environment files and start MongoDB first, then run this from the project root:
 
 ```bash
 # 1. Start both backend and frontend concurrently
@@ -179,6 +180,8 @@ npm run dev
 ```
 
 ### Manual Component Setup
+
+Create `backend/.env` from `backend/.env.example` and `frontend/.env` from `frontend/.env.example` if those files do not already exist. Set the Clerk values for the same Clerk application in both files, and set `MONGODB_URI` plus `DATABASE_NAME` for Atlas.
 
 #### 1. Backend Setup (FastAPI)
 ```bash
@@ -192,9 +195,6 @@ python -m venv .venv
 source .venv/bin/activate
 
 pip install -r requirements.txt
-
-# Seed the database with clinical demo data
-python app/database/seed.py
 
 # Run backend development server
 uvicorn app.main:app --reload --port 8000
@@ -214,15 +214,17 @@ npm run dev
 ```
 Frontend will be live at: `http://localhost:5173`
 
+### Docker Setup
+
+After creating and configuring `backend/.env` and `frontend/.env`, run `docker compose up --build`. The stack connects the API to Atlas using `MONGODB_URI`, then serves the frontend with `/api` requests proxied to the backend. It does not seed or overwrite clinic data.
+
 ---
 
-### Default Login Credentials (from seed data)
+### Role Assignment
 
-| Role | Email | Password |
-|------|-------|----------|
-| **Admin** | admin@dentcare.com | Admin@123 |
-| **Dentist** | dr.smith@dentcare.com | Doctor@123 |
-| **Receptionist** | reception@dentcare.com | Recept@123 |
+Clerk authenticates the account; the `users` collection in Atlas controls its DentCare role. A new unassigned account receives patient access. To bootstrap the first administrator, sign in once, then use Atlas to set that user's `role` to `administrator` and assign the correct `clinicId`. After that, manage staff roles from the Admin workspace. Selecting a role on the login screen never grants permissions.
+
+The optional demo seeder is restricted to non-production databases whose `DATABASE_NAME` ends in `_demo` or `_test`; do not point it at the live clinic database.
 
 ---
 

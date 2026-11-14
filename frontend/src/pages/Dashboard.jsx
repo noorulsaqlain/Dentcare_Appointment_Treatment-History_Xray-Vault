@@ -1,356 +1,142 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-import { dashboardService, aiService } from '../services/api';
-import { StatsCard, LoadingSpinner, DataTable, Badge, Modal } from '../components/common';
-import { format } from 'date-fns';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Activity, AlertTriangle, ArrowRight, CalendarCheck2, CalendarDays, Clock3, CreditCard, Image, Plus, RotateCw, ShieldCheck, Sparkles, UserPlus, UsersRound, WalletCards } from 'lucide-react';
+import { format, isValid, parseISO, startOfDay, endOfDay } from 'date-fns';
 import { toast } from 'react-hot-toast';
-import { FiUsers, FiCalendar, FiActivity, FiUserPlus, FiPlus, FiCpu, FiSend, FiImage } from 'react-icons/fi';
-import {
-  Chart as ChartJS,
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  ArcElement,
-  PointElement,
-  LineElement
-} from 'chart.js';
-import { Bar, Doughnut } from 'react-chartjs-2';
+import { useAuth } from '../context/AuthContext';
+import { appointmentService, auditService, dashboardService, getApiErrorMessage, invoiceService, patientService, treatmentService } from '../services/api';
+import { Badge, DataTable, EmptyState, LoadingSpinner, StatsCard } from '../components/common';
 
-ChartJS.register(
-  CategoryScale,
-  LinearScale,
-  BarElement,
-  Title,
-  Tooltip,
-  Legend,
-  ArcElement,
-  PointElement,
-  LineElement
-);
+const DashboardCharts = lazy(() => import('./DashboardCharts'));
+const unwrap = (response) => response?.data?.data ?? response?.data ?? response;
+const asList = (response) => { const value = unwrap(response); return Array.isArray(value) ? value : []; };
+const todayRange = () => ({ startDate: format(startOfDay(new Date()), "yyyy-MM-dd'T'HH:mm:ss"), endDate: format(endOfDay(new Date()), "yyyy-MM-dd'T'HH:mm:ss") });
+const displayDate = (value, pattern = 'h:mm a') => { const date = value ? (typeof value === 'string' && !value.includes('T') ? parseISO(`${value}T00:00:00`) : new Date(value)) : null; return date && isValid(date) ? format(date, pattern) : 'Time pending'; };
+const patientName = (patient) => patient?.fullName || `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim() || patient?.name || 'Patient';
+const currency = (value) => `$${Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const friendlyRole = (role) => ({ administrator: 'Admin', dentist: 'Doctor', receptionist: 'Receptionist', patient: 'Patient' }[role] || 'Clinic');
+
+function QuickLink({ to, icon: Icon, label, secondary = false }) {
+  return <Link to={to} className={`flex min-h-[72px] items-center gap-3 rounded-2xl border p-4 transition hover:-translate-y-0.5 hover:shadow-md ${secondary ? 'border-dental-border bg-white hover:border-dental-accent/40' : 'border-dental-mint bg-dental-mint/60 hover:bg-dental-mint'}`}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white text-dental-accent"><Icon size={19} /></span><span className="min-w-0 flex-1 text-sm font-semibold text-dental-deep">{label}</span><ArrowRight size={16} className="text-dental-accent" /></Link>;
+}
+
+function Timeline({ appointments, loading, error, retry, doctorMode = false }) {
+  if (loading) return <div className="panel space-y-3 p-5">{[1, 2, 3].map((i) => <div key={i} className="skeleton h-16 w-full" />)}</div>;
+  if (error) return <div className="panel flex flex-col items-center p-8 text-center"><p className="text-sm text-rose-700">{error}</p><button className="btn-secondary mt-3" type="button" onClick={retry}><RotateCw size={15} />Retry</button></div>;
+  if (!appointments.length) return <EmptyState icon={CalendarDays} title="Your day is clear" description="Appointments scheduled for today will appear here." />;
+  const ordered = [...appointments].sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')));
+  return <div className="relative space-y-3">{ordered.map((item) => <article key={item._id || item.id} className="panel flex gap-4 p-4 sm:p-5"><div className="w-[70px] shrink-0 border-r border-dental-border pr-3 text-right"><p className="text-sm font-semibold text-dental-deep">{item.startTime || displayDate(item.date)}</p><p className="mt-1 text-[11px] text-dental-slate">{item.endTime || ''}</p></div><div className="min-w-0 flex-1"><div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="truncate text-sm font-semibold text-dental-ink">{patientName(item.patient)}</h3><p className="mt-1 text-xs text-dental-slate">{item.type || 'Dental visit'}{item.dentist?.name ? ` · Dr. ${item.dentist.name}` : ''}</p></div><Badge status={item.status} size="sm" /></div>{doctorMode && item.patient?.allergies?.length > 0 && <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"><AlertTriangle size={14} className="mt-0.5 shrink-0" /><span><b>Allergy alert:</b> {item.patient.allergies.join(', ')}</span></div>}</div></article>)}</div>;
+}
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const navigate = useNavigate();
+  const role = user?.role === 'admin' ? 'administrator' : user?.role || 'patient';
   const [loading, setLoading] = useState(true);
+  const [errors, setErrors] = useState({});
   const [stats, setStats] = useState(null);
-  const [recentAppointments, setRecentAppointments] = useState([]);
-  const [treatmentData, setTreatmentData] = useState({
-    labels: ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'],
-    datasets: [{
-      label: 'Treatments',
-      data: [5, 8, 6, 12, 10, 14],
-      backgroundColor: '#287D78',
-      borderRadius: 6
-    }]
-  });
-  const [statusData, setStatusData] = useState({
-    labels: ['Scheduled', 'Confirmed', 'Completed', 'Cancelled'],
-    datasets: [{
-      data: [1, 1, 0, 0],
-      backgroundColor: ['#287D78', '#14B8A6', '#22C55E', '#EF4444'],
-      borderWidth: 0
-    }]
-  });
+  const [appointments, setAppointments] = useState([]);
+  const [patients, setPatients] = useState([]);
+  const [treatments, setTreatments] = useState([]);
+  const [invoices, setInvoices] = useState([]);
+  const [revenue, setRevenue] = useState([]);
+  const [appointmentStatuses, setAppointmentStatuses] = useState([]);
+  const [auditEvents, setAuditEvents] = useState([]);
+  const [busyAppointment, setBusyAppointment] = useState('');
 
-  // AI Assistant State
-  const [isAiModalOpen, setIsAiModalOpen] = useState(false);
-  const [symptomsInput, setSymptomsInput] = useState('');
-  const [teethInput, setTeethInput] = useState('');
-  const [aiLoading, setAiLoading] = useState(false);
-  const [aiResult, setAiResult] = useState(null);
-
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardData = async () => {
-    try {
-      const results = await Promise.allSettled([
-        dashboardService.getStats(),
-        dashboardService.getRecentAppointments(),
-        dashboardService.getTreatmentTrends(),
-        dashboardService.getAppointmentsByStatus()
+  const load = useCallback(async () => {
+    setLoading(true); setErrors({});
+    const results = {};
+    const safe = async (key, request, setter) => {
+      try { const value = unwrap(await request); setter(value); }
+      catch (err) { results[key] = getApiErrorMessage(err, 'This section could not be loaded.'); setter(null); }
+    };
+    const range = todayRange();
+    if (role === 'administrator') {
+      await Promise.all([
+        safe('stats', dashboardService.getStats(), setStats),
+        safe('appointments', dashboardService.getRecentAppointments(), (value) => setAppointments(Array.isArray(value) ? value : [])),
+        safe('revenue', dashboardService.getRevenueTrends(), (value) => setRevenue(Array.isArray(value) ? value : [])),
+        safe('statuses', dashboardService.getAppointmentsByStatus(), (value) => setAppointmentStatuses(Array.isArray(value) ? value : [])),
+        safe('audit', auditService.getAll({ page: 1, limit: 5 }), (value) => setAuditEvents(Array.isArray(value) ? value : [])),
       ]);
-
-      const [statsRes, appointmentsRes, trendsRes, statusRes] = results.map(r => (r.status === 'fulfilled' ? r.value : null));
-
-      if (statsRes) {
-        setStats(statsRes.data || statsRes || {});
+    } else if (role === 'dentist') {
+      await Promise.all([
+        safe('appointments', appointmentService.getAll(range), (value) => setAppointments(Array.isArray(value) ? value : [])),
+        safe('treatments', treatmentService.getAll({ status: 'planned', page: 1, limit: 10 }), (value) => setTreatments(Array.isArray(value) ? value : [])),
+      ]);
+    } else if (role === 'receptionist') {
+      await Promise.all([
+        safe('appointments', appointmentService.getAll(range), (value) => setAppointments(Array.isArray(value) ? value : [])),
+        safe('patients', patientService.getAll({ page: 1, limit: 5, sort: 'createdAt', order: 'desc' }), (value) => setPatients(Array.isArray(value) ? value : [])),
+        safe('invoices', invoiceService.getAll({ page: 1, limit: 100 }), (value) => setInvoices(Array.isArray(value) ? value.filter((item) => Number(item.balance) > 0) : [])),
+      ]);
+    } else {
+      let ownPatient = null;
+      await Promise.all([
+        safe('patient', patientService.getAll({ page: 1, limit: 1 }), (value) => { ownPatient = Array.isArray(value) ? value[0] : null; }),
+        safe('appointments', appointmentService.getAll({}), (value) => setAppointments(Array.isArray(value) ? value : [])),
+        safe('invoices', invoiceService.getAll({ page: 1, limit: 100 }), (value) => setInvoices(Array.isArray(value) ? value : [])),
+      ]);
+      if (ownPatient?._id || ownPatient?.id) {
+        await Promise.all([
+          safe('treatments', treatmentService.getByPatient(ownPatient._id || ownPatient.id), (value) => setTreatments(Array.isArray(value) ? value : [])),
+        ]);
       }
-
-      if (appointmentsRes) {
-        const rawAppts = appointmentsRes.data || appointmentsRes || [];
-        setRecentAppointments(Array.isArray(rawAppts) ? rawAppts : []);
-      }
-
-      const trendItems = (trendsRes?.data || trendsRes) || [];
-      const statusItems = (statusRes?.data || statusRes) || [];
-
-      const monthNames = ['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-      if (Array.isArray(trendItems) && trendItems.length > 0) {
-        setTreatmentData({
-          labels: trendItems.map(r => monthNames[r._id?.month] || 'Month'),
-          datasets: [{
-            label: 'Treatments',
-            data: trendItems.map(r => r.count || 0),
-            backgroundColor: '#287D78',
-            borderRadius: 6
-          }]
-        });
-      }
-
-      if (Array.isArray(statusItems) && statusItems.length > 0) {
-        setStatusData({
-          labels: statusItems.map(s => s._id || s.status || 'Status'),
-          datasets: [{
-            data: statusItems.map(s => s.count || 0),
-            backgroundColor: ['#287D78', '#14B8A6', '#22C55E', '#EF4444'],
-            borderWidth: 0
-          }]
-        });
-      }
-    } catch (error) {
-      console.error('Dashboard load notice:', error);
-    } finally {
-      setLoading(false);
     }
+    setErrors(results); setLoading(false);
+  }, [role]);
+  useEffect(() => { load(); }, [load]);
+
+  const upcomingAppointments = useMemo(() => appointments.filter((item) => ['scheduled', 'confirmed'].includes(String(item.status).toLowerCase()) && new Date(item.date).getTime() >= startOfDay(new Date()).getTime()).sort((a, b) => new Date(a.date) - new Date(b.date)), [appointments]);
+  const outstandingInvoices = useMemo(() => invoices.filter((invoice) => Number(invoice.balance) > 0), [invoices]);
+  const greeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 18 ? 'Good afternoon' : 'Good evening';
+
+  const updateStatus = async (appointment, nextStatus) => {
+    const id = appointment._id || appointment.id;
+    setBusyAppointment(id);
+    try { await appointmentService.updateStatus(id, nextStatus); toast.success(`Appointment marked ${nextStatus.replace('-', ' ')}.`); await load(); }
+    catch (err) { toast.error(getApiErrorMessage(err, 'Appointment status could not be updated.')); }
+    finally { setBusyAppointment(''); }
   };
-
-  const handleRunAiAnalysis = async (e) => {
-    e.preventDefault();
-    if (!symptomsInput.trim()) {
-      toast.error('Please describe patient symptoms');
-      return;
-    }
-    setAiLoading(true);
-    try {
-      const res = await aiService.analyzeSymptoms({
-        symptoms: symptomsInput,
-        teethNumbers: teethInput,
-        patientAge: 32
-      });
-      setAiResult(res.data);
-      toast.success('Clinical analysis ready!');
-    } catch (err) {
-      toast.error('AI diagnosis analysis failed');
-    } finally {
-      setAiLoading(false);
-    }
-  };
-
-  const columns = [
-    {
-      key: 'patient',
-      header: 'Patient',
-      render: (val, row) => {
-        const p = val || row?.patient;
-        return p && p.firstName ? `${p.firstName} ${p.lastName || ''}`.trim() : 'N/A';
-      }
-    },
-    {
-      key: 'dentist',
-      header: 'Dentist',
-      render: (val, row) => {
-        const d = val || row?.dentist;
-        return d && d.name ? d.name : 'N/A';
-      }
-    },
-    {
-      key: 'date',
-      header: 'Date',
-      render: (val, row) => {
-        const rawDate = val || row?.date;
-        if (!rawDate) return 'N/A';
-        try {
-          const d = new Date(rawDate);
-          return isNaN(d.getTime()) ? 'N/A' : format(d, 'MMM dd, yyyy');
-        } catch {
-          return 'N/A';
-        }
-      }
-    },
-    { key: 'startTime', header: 'Time' },
-    { key: 'type', header: 'Type', render: (val) => <span className="capitalize">{val || 'N/A'}</span> },
-    { key: 'status', header: 'Status', render: (val, row) => <Badge status={val || row?.status || 'scheduled'} /> },
+  const appointmentColumns = [
+    { key: 'patient', label: 'Patient', sortable: false, render: (value) => <span className="font-semibold">{patientName(value)}</span> },
+    { key: 'date', label: 'Date & time', sortable: false, render: (value, row) => <span>{displayDate(value, 'MMM d, yyyy')}<span className="block text-xs text-dental-slate">{row.startTime || ''}{row.endTime ? ` – ${row.endTime}` : ''}</span></span> },
+    { key: 'dentist', label: 'Dentist', sortable: false, render: (value) => value?.name || 'Unassigned' },
+    { key: 'status', label: 'Status', sortable: false, render: (value) => <Badge status={value} /> },
   ];
 
-  if (loading) {
-    return <div className="flex justify-center items-center h-full min-h-[60vh]"><LoadingSpinner size="lg" /></div>;
+  if (loading) return <div className="page-shell space-y-6"><div className="skeleton h-12 w-1/3" /><div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{[1, 2, 3, 4].map((item) => <div className="panel p-6" key={item}><div className="skeleton h-4 w-1/2" /><div className="skeleton mt-5 h-8 w-1/3" /></div>)}</div><div className="panel p-6"><div className="skeleton h-52 w-full" /></div></div>;
+
+  if (role === 'administrator') return <div className="page-shell animate-fade-in">
+    <div className="page-header"><div><p className="eyebrow">Clinic overview</p><h1 className="page-heading mt-2">{greeting}, {user?.name?.split(' ')[0] || 'Admin'}</h1><p className="page-subtitle">Here’s what is happening across your practice today.</p></div><Link to="/appointments" className="btn-secondary"><CalendarDays size={16} />View schedule</Link></div>
+    <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4"><StatsCard title="Patients" value={stats?.totalPatients ?? '—'} icon={UsersRound} color="primary" detail="Records in the clinic" /><StatsCard title="Today’s appointments" value={stats?.totalAppointmentsToday ?? '—'} icon={CalendarCheck2} color="secondary" detail="Scheduled for today" /><StatsCard title="Monthly revenue" value={stats ? currency(stats.monthlyRevenue) : '—'} icon={WalletCards} color="success" detail="Payments recorded this month" /><StatsCard title="Active treatments" value={stats?.activeTreatments ?? '—'} icon={Activity} color="warning" detail="Planned or in progress" /></div>
+    {errors.stats && <div role="alert" className="mb-5 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800"><span>{errors.stats}</span><button type="button" onClick={load} className="btn-secondary min-h-9 px-3"><RotateCw size={14} />Retry</button></div>}
+    <Suspense fallback={<div className="grid gap-5 xl:grid-cols-2"><div className="panel h-80 animate-pulse" /><div className="panel h-80 animate-pulse" /></div>}><DashboardCharts revenue={revenue} appointmentStatuses={appointmentStatuses} /></Suspense>
+    <div className="mt-5 grid gap-5 xl:grid-cols-[1.25fr_.75fr]"><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Recent appointments</h2><Link to="/appointments" className="text-sm font-semibold text-dental-accent hover:underline">See all</Link></div>{errors.appointments ? <div className="panel p-5 text-sm text-rose-700">{errors.appointments}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : appointments.length ? <DataTable columns={appointmentColumns} data={appointments} searchable={false} emptyMessage="No recent appointments." /> : <EmptyState icon={CalendarDays} title="No appointments yet" description="New bookings will appear in this list." actionButton={<Link className="btn-primary" to="/appointments">Open appointments</Link>} />}</section><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Recent activity</h2><Link to="/audit-log" className="text-sm font-semibold text-dental-accent hover:underline">Audit log</Link></div>{errors.audit ? <div className="panel p-5 text-sm text-rose-700">{errors.audit}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : auditEvents.length ? <div className="panel divide-y divide-dental-border">{auditEvents.slice(0, 5).map((event) => <div key={event._id || `${event.action}-${event.timestamp}`} className="px-4 py-4"><p className="text-sm font-semibold text-dental-ink">{String(event.action || 'Activity').replaceAll('_', ' ')}</p><p className="mt-1 text-xs text-dental-slate">{event.userName || 'User'} · {event.entity || 'Record'} · {displayDate(event.timestamp, 'MMM d, h:mm a')}</p></div>)}</div> : <EmptyState icon={ShieldCheck} title="No recent activity" description="Recorded clinic changes will appear here." />}</section></div>
+    <section className="mt-7"><h2 className="section-heading mb-3">Quick actions</h2><div className="grid gap-3 sm:grid-cols-3"><QuickLink to="/patients" icon={UserPlus} label="Add patient" /><QuickLink to="/appointments" icon={CalendarCheck2} label="Book appointment" /><QuickLink to="/ai-assistant" icon={Sparkles} label="AI symptom triage" /></div></section>
+  </div>;
+
+  if (role === 'dentist') {
+    const next = upcomingAppointments[0];
+    return <div className="page-shell animate-fade-in"><div className="page-header"><div><p className="eyebrow">Doctor workspace</p><h1 className="page-heading mt-2">{greeting}, Dr. {user?.name?.split(' ')[0] || 'there'}</h1><p className="page-subtitle">Your schedule and treatment follow-ups for today.</p></div><span className="inline-flex items-center gap-2 rounded-full border border-dental-border bg-white px-3 py-2 text-xs text-dental-slate"><Clock3 size={15} />{format(new Date(), 'EEEE, MMMM d')}</span></div>
+      {next && <section className="mb-5 overflow-hidden rounded-2xl bg-dental-deep p-5 text-white sm:p-7"><div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><p className="text-xs font-semibold uppercase tracking-wider text-teal-100/70">Next patient</p><h2 className="mt-2 text-2xl font-semibold">{patientName(next.patient)}</h2><p className="mt-1 text-sm text-teal-50/75">{next.startTime || displayDate(next.date)} · {next.type || 'Dental visit'}</p></div><Link to={`/patients/${next.patient?._id || next.patientId}`} className="btn min-h-11 bg-white text-dental-deep hover:bg-dental-mint">Open patient record<ArrowRight size={16} /></Link></div>{next.patient?.allergies?.length > 0 && <p className="mt-5 flex items-start gap-2 rounded-xl border border-rose-200/20 bg-rose-400/15 px-3.5 py-3 text-sm text-rose-50"><AlertTriangle size={17} className="mt-0.5 shrink-0" /><span><b>Allergy alert:</b> {next.patient.allergies.join(', ')}</span></p>}</section>}
+      <div className="grid gap-6 xl:grid-cols-[1.1fr_.9fr]"><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Today’s schedule</h2><Link to="/appointments" className="text-sm font-semibold text-dental-accent hover:underline">Full calendar</Link></div><Timeline appointments={appointments} loading={false} error={errors.appointments} retry={load} doctorMode /></section><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Pending treatments</h2><Link to="/treatments" className="text-sm font-semibold text-dental-accent hover:underline">View all</Link></div>{errors.treatments ? <div className="panel p-5 text-sm text-rose-700">{errors.treatments}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : treatments.length ? <div className="panel divide-y divide-dental-border">{treatments.slice(0, 5).map((treatment) => <div key={treatment._id || treatment.id} className="flex items-center justify-between gap-3 px-4 py-4"><div className="min-w-0"><p className="truncate text-sm font-semibold text-dental-ink">{treatment.procedure || treatment.treatmentType}</p><p className="mt-1 truncate text-xs text-dental-slate">{patientName(treatment.patient)}{treatment.teethNumbers?.length ? ` · Teeth ${treatment.teethNumbers.join(', ')}` : ''}</p></div><Badge status={treatment.status} size="sm" /></div>)}</div> : <EmptyState icon={Activity} title="No pending treatments" description="Planned treatment work will show here." />}</section></div>
+      <section className="mt-7"><h2 className="section-heading mb-3">Quick links</h2><div className="grid gap-3 sm:grid-cols-3"><QuickLink to="/patients" icon={UsersRound} label="Find a patient" /><QuickLink to="/appointments" icon={CalendarDays} label="View appointments" /><QuickLink to="/xray-vault" icon={Image} label="Open X-Ray Vault" /></div></section></div>;
   }
 
-  return (
-    <div className="p-6">
-      <div className="mb-8 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-dental-deep">Welcome back, {user?.name}</h1>
-          <p className="text-gray-500 text-sm mt-1">{format(new Date(), 'EEEE, MMMM do, yyyy')} — "A healthy smile reflects a healthy life."</p>
-        </div>
-        <button
-          onClick={() => { setAiResult(null); setIsAiModalOpen(true); }}
-          className="inline-flex items-center gap-2 bg-gradient-to-r from-dental-dark to-dental-accent hover:from-dental-deep hover:to-dental-dark text-white font-medium px-4 py-2.5 rounded-xl shadow-sm transition-all"
-        >
-          <FiCpu className="text-lg" />
-          <span>Gemini AI Clinical Assistant</span>
-        </button>
-      </div>
+  if (role === 'receptionist') return <div className="page-shell animate-fade-in"><div className="page-header"><div><p className="eyebrow">Front desk</p><h1 className="page-heading mt-2">{greeting}, {user?.name?.split(' ')[0] || 'there'}</h1><p className="page-subtitle">Today’s schedule, new registrations, and balances to follow up.</p></div><div className="flex gap-2"><Link to="/patients" className="btn-secondary"><UserPlus size={16} />Add patient</Link><Link to="/appointments" className="btn-primary"><Plus size={16} />Book visit</Link></div></div>
+    <div className="mb-6 grid gap-4 sm:grid-cols-3"><StatsCard title="Today’s appointments" value={appointments.length} icon={CalendarCheck2} detail="Scheduled for today" /><StatsCard title="New registrations" value={patients.length} icon={UsersRound} color="secondary" detail="Recently registered patients" /><StatsCard title="Outstanding invoices" value={invoices.length} icon={CreditCard} color="warning" detail="Invoices with a balance" /></div>
+    <section className="mb-7"><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Today’s appointments</h2><Link to="/appointments" className="text-sm font-semibold text-dental-accent hover:underline">Full schedule</Link></div>{errors.appointments ? <div className="panel p-5 text-sm text-rose-700">{errors.appointments}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : appointments.length ? <div className="panel divide-y divide-dental-border">{[...appointments].sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || ''))).map((item) => { const id = item._id || item.id; const status = String(item.status || '').toLowerCase(); return <div key={id} className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:px-5"><span className="w-20 shrink-0 text-sm font-semibold text-dental-accent">{item.startTime || 'Time TBD'}</span><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-dental-ink">{patientName(item.patient)}</p><p className="mt-1 text-xs text-dental-slate">{item.type || 'Appointment'} · {item.dentist?.name || 'Dentist'}</p></div><Badge status={status} /><div className="flex flex-wrap gap-2">{status === 'scheduled' && <><button type="button" className="btn-secondary min-h-10 px-3 text-xs" disabled={busyAppointment === id} onClick={() => updateStatus(item, 'confirmed')}>Confirm</button><button type="button" className="btn-ghost min-h-10 px-3 text-xs" disabled={busyAppointment === id} onClick={() => updateStatus(item, 'no-show')}>No-show</button></>}{status === 'confirmed' && <><button type="button" className="btn-secondary min-h-10 px-3 text-xs" disabled={busyAppointment === id} onClick={() => updateStatus(item, 'completed')}>Complete</button><button type="button" className="btn-ghost min-h-10 px-3 text-xs" disabled={busyAppointment === id} onClick={() => updateStatus(item, 'no-show')}>No-show</button></>}</div></div>; })}</div> : <EmptyState icon={CalendarDays} title="No appointments today" description="New bookings will appear on this schedule." actionButton={<Link className="btn-primary" to="/appointments">Open schedule</Link>} />}</section>
+    <div className="grid gap-5 lg:grid-cols-2"><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">New registrations</h2><Link to="/patients" className="text-sm font-semibold text-dental-accent hover:underline">Patient list</Link></div>{errors.patients ? <div className="panel p-5 text-sm text-rose-700">{errors.patients}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : patients.length ? <div className="panel divide-y divide-dental-border">{patients.slice(0, 5).map((patient) => <Link key={patient._id || patient.id} to={`/patients/${patient._id || patient.id}`} className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-dental-porcelain"><span className="truncate text-sm font-medium">{patientName(patient)}</span><span className="text-xs text-dental-slate">{displayDate(patient.createdAt, 'MMM d')}</span></Link>)}</div> : <EmptyState icon={UserPlus} title="No new registrations" description="Patient sign-ups will appear here." />}</section><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Unpaid invoices</h2><Link to="/billing" className="text-sm font-semibold text-dental-accent hover:underline">Billing</Link></div>{errors.invoices ? <div className="panel p-5 text-sm text-rose-700">{errors.invoices}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : outstandingInvoices.length ? <div className="panel divide-y divide-dental-border">{outstandingInvoices.slice(0, 5).map((invoice) => <div key={invoice._id || invoice.id} className="flex items-center justify-between gap-3 px-4 py-3.5"><div className="min-w-0"><p className="truncate text-sm font-semibold">{patientName(invoice.patient)}</p><p className="mt-1 text-xs text-dental-slate">{invoice.invoiceNumber || 'Invoice'}</p></div><span className="text-sm font-semibold text-amber-700">{currency(invoice.balance)}</span></div>)}</div> : <EmptyState icon={WalletCards} title="All balances are clear" description="Invoices with outstanding balances will appear here." />}</section></div></div>;
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-        <StatsCard title="Total Patients" value={stats?.totalPatients || 0} icon={FiUsers} color="text-dental-accent" />
-        <StatsCard title="Today's Appointments" value={stats?.totalAppointmentsToday || 0} icon={FiCalendar} color="text-dental-dark" />
-        <StatsCard title="Total Treatments" value={stats?.totalTreatments || 0} icon={FiActivity} color="text-emerald-500" />
-        <StatsCard title="X-Ray Archive" value={stats?.totalXRays || 0} icon={FiImage} color="text-amber-500" />
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-        <div className="lg:col-span-2 bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-dental-deep mb-4">Monthly Treatment Trends</h3>
-          <div className="h-64">
-            <Bar data={treatmentData} options={{ maintainAspectRatio: false, responsive: true }} />
-          </div>
-        </div>
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-dental-deep mb-4">Appointments Status</h3>
-          <div className="h-64 flex justify-center">
-            <Doughnut data={statusData} options={{ maintainAspectRatio: false, responsive: true }} />
-          </div>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-        <div className="lg:col-span-3 bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <div className="flex justify-between items-center mb-4">
-            <h3 className="text-lg font-semibold text-dental-deep">Recent Appointments</h3>
-            <button onClick={() => navigate('/appointments')} className="text-sm text-dental-accent hover:text-dental-dark font-medium">View All</button>
-          </div>
-          <DataTable columns={columns} data={recentAppointments} />
-        </div>
-        
-        <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-          <h3 className="text-lg font-semibold text-dental-deep mb-4">Quick Actions</h3>
-          <div className="space-y-3">
-            <button onClick={() => navigate('/patients')} className="w-full flex items-center p-3 rounded-lg border border-gray-200 hover:border-dental-mint hover:bg-dental-mint/20 transition-colors">
-              <div className="bg-dental-mint text-dental-dark p-2 rounded-lg mr-3"><FiUserPlus /></div>
-              <span className="font-medium text-gray-700">New Patient</span>
-            </button>
-            <button onClick={() => navigate('/appointments')} className="w-full flex items-center p-3 rounded-lg border border-gray-200 hover:border-dental-accent hover:bg-dental-porcelain transition-colors">
-              <div className="bg-dental-porcelain text-dental-accent p-2 rounded-lg mr-3"><FiCalendar /></div>
-              <span className="font-medium text-gray-700">Book Appointment</span>
-            </button>
-            <button onClick={() => navigate('/treatments')} className="w-full flex items-center p-3 rounded-lg border border-gray-200 hover:border-amber-300 hover:bg-amber-50 transition-colors">
-              <div className="bg-amber-100 text-amber-600 p-2 rounded-lg mr-3"><FiPlus /></div>
-              <span className="font-medium text-gray-700">Add Treatment</span>
-            </button>
-            <button onClick={() => { setAiResult(null); setIsAiModalOpen(true); }} className="w-full flex items-center p-3 rounded-lg border border-dental-accent/20 bg-dental-porcelain/50 hover:bg-dental-porcelain transition-colors">
-              <div className="bg-gradient-to-tr from-dental-dark to-dental-accent text-white p-2 rounded-lg mr-3"><FiCpu /></div>
-              <span className="font-medium text-dental-deep">AI Clinical Triage</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* AI Assistant Modal */}
-      <Modal
-        isOpen={isAiModalOpen}
-        onClose={() => setIsAiModalOpen(false)}
-        title="🤖 DentCare Gemini AI Clinical Assistant"
-        size="lg"
-      >
-        <form onSubmit={handleRunAiAnalysis} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-slate-700 mb-1">
-              Patient Symptoms & Clinical Notes
-            </label>
-            <textarea
-              rows="3"
-              value={symptomsInput}
-              onChange={(e) => setSymptomsInput(e.target.value)}
-              placeholder="e.g. Throbbing pain on upper right molar aggravated by cold liquids, lingering for 10 minutes..."
-              className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:ring-2 focus:ring-dental-accent focus:outline-none"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Teeth # (Optional)</label>
-              <input
-                type="text"
-                value={teethInput}
-                onChange={(e) => setTeethInput(e.target.value)}
-                placeholder="e.g. 14, 15, or Upper Right"
-                className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:ring-2 focus:ring-dental-accent focus:outline-none"
-              />
-            </div>
-            <div className="flex items-end">
-              <button
-                type="button"
-                onClick={() => setSymptomsInput('Severe throbbing pain in lower left molar keeping patient awake at night with lingering cold sensitivity')}
-                className="text-xs text-dental-accent hover:text-dental-dark underline pb-2"
-              >
-                Insert Pulpitis Sample
-              </button>
-            </div>
-          </div>
-
-          <button
-            type="submit"
-            disabled={aiLoading}
-            className="w-full bg-gradient-to-r from-dental-dark to-dental-accent text-white py-2.5 rounded-lg font-medium text-sm hover:from-dental-deep hover:to-dental-dark transition flex items-center justify-center gap-2"
-          >
-            {aiLoading ? <LoadingSpinner size="sm" /> : <><FiCpu /> Run Clinical Diagnostic Analysis</>}
-          </button>
-        </form>
-
-        {aiResult && (
-          <div className="mt-6 pt-5 border-t border-slate-200 space-y-4 text-sm animate-fade-in">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-slate-800">Diagnostic Urgency:</span>
-              <span className={`px-2.5 py-1 rounded-full text-xs font-semibold uppercase ${
-                aiResult.urgencyLevel === 'high' ? 'bg-red-100 text-red-700' :
-                aiResult.urgencyLevel === 'moderate' ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'
-              }`}>
-                {aiResult.urgencyLevel || 'Standard'}
-              </span>
-            </div>
-
-            <div>
-              <p className="font-medium text-slate-700 mb-1">Differential Diagnosis:</p>
-              <ul className="list-disc pl-5 text-slate-600 space-y-1">
-                {aiResult.differentialDiagnosis?.map((d, idx) => (
-                  <li key={idx}>{d}</li>
-                ))}
-              </ul>
-            </div>
-
-            <div>
-              <p className="font-medium text-slate-700 mb-1">Recommended Procedures:</p>
-              <ul className="list-disc pl-5 text-slate-600 space-y-1">
-                {aiResult.recommendedProcedures?.map((p, idx) => (
-                  <li key={idx}>{p}</li>
-                ))}
-              </ul>
-            </div>
-
-            {aiResult.suggestedMedications && (
-              <div>
-                <p className="font-medium text-slate-700 mb-1">Suggested Medications:</p>
-                <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-200 space-y-1 text-xs">
-                  {aiResult.suggestedMedications.map((m, idx) => (
-                    <div key={idx} className="flex justify-between font-mono">
-                      <span className="font-semibold text-slate-800">{m.name}:</span>
-                      <span className="text-slate-600">{m.dosage} ({m.duration})</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </Modal>
+  const next = upcomingAppointments[0];
+  const recentTreatment = treatments.slice(0, 3);
+  return <div className="page-shell animate-fade-in"><div className="page-header"><div><p className="eyebrow">Patient portal</p><h1 className="page-heading mt-2">{greeting}, {user?.name?.split(' ')[0] || 'there'}</h1><p className="page-subtitle">Your appointments and care records, all in one place.</p></div><Link to="/my-appointments" className="btn-primary"><CalendarCheck2 size={16} />My appointments</Link></div>
+    {errors.patient && <div role="alert" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">We couldn’t match this account to a patient record yet. Ask your clinic to connect your account to your chart.</div>}
+    <div className="grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
+      {errors.appointments ? <div className="panel p-6 text-sm text-rose-700">{errors.appointments}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : next ? <section className="overflow-hidden rounded-2xl bg-dental-deep p-5 text-white sm:p-7"><p className="text-xs font-semibold uppercase tracking-wider text-teal-100/70">Next appointment</p><h2 className="mt-3 text-2xl font-semibold">{next.type || 'Dental visit'}</h2><p className="mt-2 text-sm text-teal-50/75">{displayDate(next.date, 'EEEE, MMMM d, yyyy')} · {next.startTime || ''}</p>{next.dentist?.name && <p className="mt-1 text-sm text-teal-50/75">With Dr. {next.dentist.name}</p>}<Link to="/my-appointments" className="btn mt-5 bg-white text-dental-deep hover:bg-dental-mint">View appointment<ArrowRight size={16} /></Link></section> : <EmptyState icon={CalendarDays} title="No upcoming appointment" description="Your upcoming visits will appear here once scheduled." actionButton={<Link to="/my-appointments" className="btn-primary">Request an appointment</Link>} />}
+      {errors.invoices ? <div className="panel p-6 text-sm text-rose-700">{errors.invoices}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : outstandingInvoices.length ? <section className="panel panel-pad"><div className="mb-4 flex items-start justify-between"><div><p className="eyebrow">Billing</p><h2 className="section-heading mt-1">Outstanding balance</h2></div><WalletCards size={19} className="text-dental-accent" /></div>{outstandingInvoices.slice(0, 3).map((invoice) => <div key={invoice._id || invoice.id} className="flex items-center justify-between gap-4 border-t border-dental-border py-3"><div><p className="text-sm font-semibold text-dental-ink">{invoice.invoiceNumber || 'Invoice'}</p><p className="mt-1 text-xs text-dental-slate">Due {displayDate(invoice.dueDate, 'MMM d, yyyy')}</p></div><span className="text-sm font-bold text-amber-700">{currency(invoice.balance)}</span></div>)}<Link to="/my-invoices" className="mt-2 inline-flex min-h-10 items-center text-sm font-semibold text-dental-accent hover:underline">View invoices<ArrowRight size={15} className="ml-1" /></Link></section> : <EmptyState icon={CreditCard} title="No outstanding invoices" description="Your invoices and receipts are available in the portal." actionButton={<Link to="/my-invoices" className="btn-secondary">View invoices</Link>} />}
     </div>
-  );
+    <div className="mt-7 grid gap-5 lg:grid-cols-2"><section><div className="mb-3 flex items-center justify-between"><h2 className="section-heading">Recent treatments</h2><Link to="/my-treatments" className="text-sm font-semibold text-dental-accent hover:underline">Treatment history</Link></div>{errors.treatments ? <div className="panel p-5 text-sm text-rose-700">{errors.treatments}<button type="button" className="ml-2 underline" onClick={load}>Retry</button></div> : recentTreatment.length ? <div className="panel divide-y divide-dental-border">{recentTreatment.map((treatment) => <div key={treatment._id || treatment.id} className="flex items-center justify-between gap-3 px-4 py-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{treatment.procedure || treatment.treatmentType}</p><p className="mt-1 text-xs text-dental-slate">{displayDate(treatment.createdAt, 'MMM d, yyyy')}</p></div><Badge status={treatment.status} size="sm" /></div>)}</div> : <EmptyState icon={Activity} title="No treatment history yet" description="Your completed and planned treatments will appear here." />}</section><section><h2 className="section-heading mb-3">Quick actions</h2><div className="grid gap-3 sm:grid-cols-2"><QuickLink to="/my-appointments" icon={CalendarDays} label="Request appointment" /><QuickLink to="/my-xrays" icon={Image} label="View scans" secondary /></div></section></div>
+  </div>;
 }

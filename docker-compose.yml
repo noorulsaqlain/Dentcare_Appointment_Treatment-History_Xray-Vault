@@ -1,34 +1,28 @@
 version: '3.8'
 
 services:
-  mongodb:
-    image: mongo:6-jammy
-    container_name: dentcare-mongo
-    restart: always
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo-data:/data/db
-    environment:
-      - MONGO_INITDB_DATABASE=dentcare
-
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: dentcare-backend
     restart: always
+    env_file:
+      - ./backend/.env
     ports:
       - "8000:8000"
     environment:
       - PORT=8000
-      - MONGO_URI=mongodb://mongodb:27017/dentcare
       - JWT_SECRET=super_secret_dentcare_jwt_key_2026_min_32_chars
-      - ENVIRONMENT=production
-    depends_on:
-      - mongodb
+      - APP_ENV=production
     volumes:
       - ./backend/storage:/app/storage
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+      start_period: 10s
 
   frontend:
     build:
@@ -39,7 +33,5 @@ services:
     ports:
       - "5173:80"
     depends_on:
-      - backend
-
-volumes:
-  mongo-data:
+      backend:
+        condition: service_healthy

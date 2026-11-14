@@ -1,124 +1,66 @@
-import React, { useState, useEffect } from 'react';
-import { authService } from '../services/api';
-import { useAuth } from '../context/AuthContext';
+import React, { useEffect, useState } from 'react';
+import { useClerk } from '@clerk/clerk-react';
+import { Camera, Check, KeyRound, Mail, Phone, Save, ShieldCheck, UserRound } from 'lucide-react';
 import { toast } from 'react-hot-toast';
-import { FiUser, FiLock, FiSave } from 'react-icons/fi';
+import { useAuth } from '../context/AuthContext';
+import { getApiErrorMessage } from '../services/api';
+import { Avatar } from '../components/common';
+
+const roleName = (role) => ({ administrator: 'Admin', admin: 'Admin', dentist: 'Doctor', receptionist: 'Receptionist', patient: 'Patient' }[role] || 'Clinic member');
 
 export default function Profile() {
-  const { user } = useAuth();
-  const [loading, setLoading] = useState(false);
-  const [formData, setFormData] = useState({
-    name: '', phone: '', specialization: ''
-  });
-  
-  useEffect(() => {
-    if (user) {
-      setFormData({
-        name: user.name || '',
-        phone: user.phone || '',
-        specialization: user.specialization || ''
-      });
-    }
-  }, [user]);
+  const { user, clerkUser, updateProfile } = useAuth();
+  const clerk = useClerk();
+  const [form, setForm] = useState({ name: '', phone: '' });
+  const [saving, setSaving] = useState(false);
 
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    setLoading(true);
+  useEffect(() => setForm({ name: user?.name || '', phone: user?.phone || '' }), [user?.name, user?.phone]);
+
+  const save = async (event) => {
+    event.preventDefault();
+    if (!form.name.trim()) { toast.error('Enter your name.'); return; }
+    setSaving(true);
     try {
-      await authService.updateProfile(formData);
-      toast.success('Profile updated successfully');
-      // In a real app, you might want to refresh the user context here
+      await updateProfile({ name: form.name.trim(), phone: form.phone.trim() });
+      toast.success('Profile details saved.');
     } catch (error) {
-      toast.error('Failed to update profile');
-    } finally {
-      setLoading(false);
-    }
+      toast.error(getApiErrorMessage(error, 'Profile details could not be saved.'));
+    } finally { setSaving(false); }
   };
 
-  return (
-    <div className="p-6 max-w-4xl mx-auto">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold text-[#123C43]">Account Profile & Staff Settings</h1>
-        <p className="text-sm text-slate-500">Manage your clinical profile and credentials</p>
-      </div>
+  const openClerkProfile = () => {
+    if (typeof clerk.openUserProfile === 'function') clerk.openUserProfile();
+    else toast.error('Account settings are unavailable right now.');
+  };
+  const avatar = clerkUser?.imageUrl || user?.avatar;
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-        {/* Profile Summary Card */}
-        <div className="md:col-span-1">
-          <div className="bg-white rounded-2xl shadow-xs border border-slate-100 p-6 text-center">
-            <div className="h-20 w-20 rounded-2xl bg-gradient-to-br from-[#123C43] to-[#287D78] mx-auto flex items-center justify-center text-white text-2xl font-bold mb-4 shadow-sm">
-              {user?.name?.charAt(0)}
-            </div>
-            <h2 className="text-xl font-bold text-[#123C43]">{user?.name}</h2>
-            <p className="text-xs text-slate-500 mb-3">{user?.email}</p>
-            <span className="inline-block bg-[#E5F4F1] text-[#123C43] border border-[#C2E5DE] text-xs px-3 py-1 rounded-full uppercase font-bold tracking-wider">
-              {user?.role}
-            </span>
-          </div>
-        </div>
+  return <div className="page-shell animate-fade-in">
+    <div className="page-header"><div><p className="eyebrow">Account settings</p><h1 className="page-heading mt-2">Profile</h1><p className="page-subtitle">Update your contact details and manage your sign-in settings.</p></div></div>
+    <div className="grid items-start gap-5 lg:grid-cols-[.72fr_1.28fr]">
+      <section className="panel panel-pad text-center">
+        <div className="relative mx-auto mb-4 h-24 w-24"><Avatar name={user?.name || user?.email} src={avatar} size="xl" shape="rounded-3xl" className="bg-dental-deep text-white" /><button type="button" onClick={openClerkProfile} className="absolute -bottom-2 -right-2 flex h-10 w-10 items-center justify-center rounded-xl border-2 border-white bg-dental-accent text-white shadow-sm transition hover:bg-dental-deep" aria-label="Change profile photo"><Camera size={17} /></button></div>
+        <h2 className="text-lg font-semibold text-dental-deep">{user?.name || 'Your account'}</h2>
+        <p className="mt-1 truncate text-sm text-dental-slate">{user?.email || 'Email not available'}</p>
+        <span className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-dental-border bg-dental-mint px-3 py-1.5 text-xs font-semibold text-dental-deep"><ShieldCheck size={14} />{roleName(user?.role)}</span>
+        <p className="mt-4 text-xs leading-5 text-dental-slate">Your clinic role is assigned by an administrator and cannot be edited here.</p>
+      </section>
 
-        {/* Edit Form */}
-        <div className="md:col-span-2 space-y-6">
-          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
-              <FiUser className="mr-2 text-gray-400" /> Personal Information
-            </h3>
-            <form onSubmit={handleSaveProfile} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Full Name</label>
-                <input type="text" value={formData.name} onChange={(e) => setFormData({...formData, name: e.target.value})} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Email Address</label>
-                <input type="email" value={user?.email || ''} disabled className="w-full rounded-lg border border-gray-300 px-4 py-2 bg-gray-50 text-gray-500 cursor-not-allowed" />
-                <p className="text-xs text-gray-400 mt-1">Email cannot be changed.</p>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Phone Number</label>
-                <input type="tel" value={formData.phone} onChange={(e) => setFormData({...formData, phone: e.target.value})} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-              </div>
-              
-              {user?.role === 'dentist' && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Specialization</label>
-                  <input type="text" value={formData.specialization} onChange={(e) => setFormData({...formData, specialization: e.target.value})} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" placeholder="e.g. Orthodontist" />
-                </div>
-              )}
+      <div className="space-y-5">
+        <section className="panel panel-pad">
+          <div className="mb-5 flex items-start gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-dental-mint text-dental-accent"><UserRound size={19} /></span><div><h2 className="section-heading">Personal information</h2><p className="mt-1 text-sm text-dental-slate">Details shown to your care team.</p></div></div>
+          <form onSubmit={save} className="space-y-4">
+            <label><span className="field-label">Full name <span className="text-rose-700">*</span></span><input required autoComplete="name" maxLength={120} className="control" value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} /></label>
+            <label><span className="field-label">Email address</span><span className="relative block"><Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><input type="email" autoComplete="email" className="control cursor-not-allowed bg-dental-porcelain pl-10" value={user?.email || ''} disabled /></span><span className="field-help">Email is managed by your secure sign-in account.</span></label>
+            <label><span className="field-label">Phone number</span><span className="relative block"><Phone size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><input type="tel" autoComplete="tel" maxLength={40} className="control pl-10" value={form.phone} onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} /></span></label>
+            <div className="flex justify-end border-t border-dental-border pt-4"><button type="submit" className="btn-primary" disabled={saving}><Save size={16} />{saving ? 'Saving…' : 'Save changes'}</button></div>
+          </form>
+        </section>
 
-              <div className="pt-4 flex justify-end">
-                <button type="submit" disabled={loading} className="bg-[#287D78] hover:bg-[#123C43] text-white px-5 py-2.5 rounded-xl flex items-center font-semibold text-sm transition-colors shadow-sm">
-                  <FiSave className="mr-2" /> {loading ? 'Saving...' : 'Save Profile'}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-            <h3 className="text-lg font-semibold text-gray-900 mb-4 flex items-center">
-              <FiLock className="mr-2 text-gray-400" /> Change Password
-            </h3>
-            <form className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Current Password</label>
-                <input type="password" placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">New Password</label>
-                <input type="password" placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Confirm New Password</label>
-                <input type="password" placeholder="••••••••" className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-              </div>
-              <div className="pt-4 flex justify-end">
-                <button type="button" className="bg-gray-800 hover:bg-gray-900 text-white px-4 py-2 rounded-lg transition">
-                  Update Password
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <section className="panel flex flex-col gap-4 p-5 sm:flex-row sm:items-center sm:justify-between sm:p-6">
+          <div className="flex items-start gap-3"><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-dental-mint text-dental-accent"><KeyRound size={19} /></span><div><h2 className="text-base font-semibold text-dental-deep">Password and profile photo</h2><p className="mt-1 max-w-lg text-sm leading-6 text-dental-slate">Manage your password and account photo in Clerk’s secure account settings.</p></div></div>
+          <button type="button" className="btn-secondary shrink-0" onClick={openClerkProfile}><Check size={16} />Open account settings</button>
+        </section>
       </div>
     </div>
-  );
+  </div>;
 }

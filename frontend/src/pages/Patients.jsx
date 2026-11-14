@@ -1,254 +1,121 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { patientService } from '../services/api';
-import { DataTable, Modal, DeleteConfirmModal, LoadingSpinner } from '../components/common';
-import { format } from 'date-fns';
+import { ArrowUpDown, Eye, Plus, RotateCw, Search, Trash2, UserRoundPen } from 'lucide-react';
+import { format, isValid, parseISO } from 'date-fns';
 import { toast } from 'react-hot-toast';
-import { FiSearch, FiEdit2, FiTrash2, FiEye } from 'react-icons/fi';
+import { useAuth } from '../context/AuthContext';
+import { getApiErrorMessage, patientService } from '../services/api';
+import { DataTable, DeleteConfirmModal, Modal } from '../components/common';
+
+const unwrapList = (response) => response?.data?.data ?? response?.data ?? [];
+const emptyForm = () => ({ firstName: '', lastName: '', phone: '', email: '', dateOfBirth: '', gender: 'female', bloodGroup: '', allergies: '', medicalHistory: '', street: '', city: '', state: '', zipCode: '', emergencyName: '', emergencyPhone: '', emergencyRelation: '' });
+const patientName = (patient) => patient?.fullName || `${patient?.firstName || ''} ${patient?.lastName || ''}`.trim() || patient?.name || 'Patient';
+const dateLabel = (value) => { const date = value ? (typeof value === 'string' ? parseISO(value) : new Date(value)) : null; return date && isValid(date) ? format(date, 'MMM d, yyyy') : '—'; };
 
 export default function Patients() {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'administrator';
+  const canEditPatient = ['administrator', 'dentist', 'receptionist'].includes(user?.role);
+  const canEditMedicalHistory = ['administrator', 'dentist'].includes(user?.role);
+  const navigate = useNavigate();
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
+  const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [sort, setSort] = useState('createdAt');
+  const [order, setOrder] = useState('desc');
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [selectedPatient, setSelectedPatient] = useState(null);
   const [saving, setSaving] = useState(false);
-  
-  const navigate = useNavigate();
+  const [formError, setFormError] = useState('');
+  const [form, setForm] = useState(emptyForm);
 
-  const [formData, setFormData] = useState({
-    firstName: '', lastName: '', email: '', phone: '', dateOfBirth: '',
-    gender: 'male', bloodGroup: 'O+', allergies: '', medicalHistory: '',
-    street: '', city: '', state: '', zipCode: '',
-    emergencyName: '', emergencyPhone: '', emergencyRelation: ''
-  });
-
-  useEffect(() => {
-    fetchPatients();
-  }, [page, search]);
-
-  const fetchPatients = async () => {
-    setLoading(true);
+  const loadPatients = useCallback(async () => {
+    setLoading(true); setError('');
     try {
-      const res = await patientService.getAll({ page, search });
-      setPatients(res.data || res); // Handle potentially different API response structures
-      setTotalPages(res.totalPages || 1);
-    } catch (error) {
-      toast.error('Failed to fetch patients');
-    } finally {
-      setLoading(false);
-    }
-  };
+      const response = await patientService.getAll({ page, limit: 10, search: search.trim() || undefined, status: status || undefined, sort, order });
+      const rows = unwrapList(response);
+      const pagination = response?.pagination || response?.data?.pagination || {};
+      setPatients(Array.isArray(rows) ? rows : []);
+      setTotalPages(Number(pagination.totalPages || 1)); setTotal(Number(pagination.total ?? response?.total ?? rows.length));
+    } catch (err) { setError(getApiErrorMessage(err, 'Patient records could not be loaded.')); }
+    finally { setLoading(false); }
+  }, [page, search, status, sort, order]);
+  useEffect(() => { const timer = window.setTimeout(loadPatients, search ? 260 : 0); return () => window.clearTimeout(timer); }, [loadPatients, search]);
 
-  const handleOpenModal = (patient = null) => {
-    if (patient) {
-      setSelectedPatient(patient);
-      setFormData({
-        firstName: patient.firstName, lastName: patient.lastName, email: patient.email || '',
-        phone: patient.phone, dateOfBirth: patient.dateOfBirth ? format(new Date(patient.dateOfBirth), 'yyyy-MM-dd') : '',
-        gender: patient.gender, bloodGroup: patient.bloodGroup || '', allergies: patient.allergies?.join(', ') || '',
-        medicalHistory: patient.medicalHistory || '',
-        street: patient.address?.street || '', city: patient.address?.city || '',
-        state: patient.address?.state || '', zipCode: patient.address?.zipCode || '',
-        emergencyName: patient.emergencyContact?.name || '', emergencyPhone: patient.emergencyContact?.phone || '',
-        emergencyRelation: patient.emergencyContact?.relation || ''
-      });
-    } else {
-      setSelectedPatient(null);
-      setFormData({
-        firstName: '', lastName: '', email: '', phone: '', dateOfBirth: '',
-        gender: 'male', bloodGroup: 'O+', allergies: '', medicalHistory: '',
-        street: '', city: '', state: '', zipCode: '',
-        emergencyName: '', emergencyPhone: '', emergencyRelation: ''
-      });
-    }
+  const openForm = (patient = null) => {
+    setFormError(''); setSelectedPatient(patient);
+    if (!patient) { setForm(emptyForm()); setIsModalOpen(true); return; }
+    const history = patient.medicalHistory && typeof patient.medicalHistory === 'object' ? patient.medicalHistory : {};
+    setForm({
+      firstName: patient.firstName || '', lastName: patient.lastName || '', phone: patient.phone || '', email: patient.email || '',
+      dateOfBirth: patient.dateOfBirth ? format(parseISO(String(patient.dateOfBirth).slice(0, 10)), 'yyyy-MM-dd') : '', gender: patient.gender || 'female',
+      bloodGroup: patient.bloodGroup || history.bloodGroup || '', allergies: (patient.allergies || history.allergies || []).join(', '),
+      medicalHistory: typeof patient.medicalHistory === 'string' ? patient.medicalHistory : history.notes || '',
+      street: patient.address?.street || '', city: patient.address?.city || '', state: patient.address?.state || '', zipCode: patient.address?.zipCode || '',
+      emergencyName: patient.emergencyContact?.name || '', emergencyPhone: patient.emergencyContact?.phone || '', emergencyRelation: patient.emergencyContact?.relationship || patient.emergencyContact?.relation || '',
+    });
     setIsModalOpen(true);
   };
 
-  const handleSave = async (e) => {
-    e.preventDefault();
+  const savePatient = async (event) => {
+    event.preventDefault(); setFormError('');
+    if (!form.phone.trim()) { setFormError('Phone number is required.'); return; }
     setSaving(true);
+    const allergies = form.allergies.split(',').map((item) => item.trim()).filter(Boolean);
+    const payload = {
+      name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(), phone: form.phone.trim(), email: form.email.trim() || null,
+      dateOfBirth: form.dateOfBirth, gender: form.gender,
+      address: { street: form.street.trim(), city: form.city.trim(), state: form.state.trim(), zipCode: form.zipCode.trim() },
+      emergencyContact: { name: form.emergencyName.trim(), phone: form.emergencyPhone.trim(), relationship: form.emergencyRelation.trim() },
+    };
+    if (!selectedPatient || canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: [], chronicConditions: [] };
     try {
-      const payload = {
-        ...formData,
-        allergies: formData.allergies.split(',').map(a => a.trim()).filter(a => a),
-        address: { street: formData.street, city: formData.city, state: formData.state, zipCode: formData.zipCode },
-        emergencyContact: { name: formData.emergencyName, phone: formData.emergencyPhone, relation: formData.emergencyRelation }
-      };
-
-      if (selectedPatient) {
-        await patientService.update(selectedPatient._id, payload);
-        toast.success('Patient updated successfully');
-      } else {
-        await patientService.create(payload);
-        toast.success('Patient added successfully');
-      }
-      setIsModalOpen(false);
-      fetchPatients();
-    } catch (error) {
-      toast.error('Error saving patient');
-    } finally {
-      setSaving(false);
-    }
+      if (selectedPatient) await patientService.update(selectedPatient._id || selectedPatient.id, payload);
+      else await patientService.create(payload);
+      toast.success(selectedPatient ? 'Patient record updated.' : 'Patient added.'); setIsModalOpen(false); setSelectedPatient(null); await loadPatients();
+    } catch (err) { const message = getApiErrorMessage(err, 'Patient record could not be saved.'); setFormError(message); toast.error(message); }
+    finally { setSaving(false); }
   };
 
-  const handleDelete = async () => {
+  const deletePatient = async () => {
+    if (!selectedPatient) return;
     setSaving(true);
-    try {
-      await patientService.delete(selectedPatient._id);
-      toast.success('Patient deleted successfully');
-      setIsDeleteModalOpen(false);
-      fetchPatients();
-    } catch (error) {
-      toast.error('Error deleting patient');
-    } finally {
-      setSaving(false);
-    }
+    try { await patientService.delete(selectedPatient._id || selectedPatient.id); toast.success('Patient record deleted.'); setConfirmDelete(false); setSelectedPatient(null); await loadPatients(); }
+    catch (err) { toast.error(getApiErrorMessage(err, 'Patient record could not be deleted.')); }
+    finally { setSaving(false); }
   };
 
+  const changeSort = (key) => { if (sort === key) setOrder((value) => value === 'asc' ? 'desc' : 'asc'); else { setSort(key); setOrder('asc'); } setPage(1); };
+  const sortHeader = (key, label) => <button type="button" onClick={() => changeSort(key)} className="inline-flex min-h-8 items-center gap-1.5 hover:text-dental-deep" aria-label={`Sort by ${label}`}><span>{label}</span><ArrowUpDown size={13} /></button>;
   const columns = [
-    {
-      key: 'name',
-      label: 'Patient',
-      render: (_, row) => (
-        <div>
-          <span className="font-semibold text-slate-800">{row.firstName} {row.lastName}</span>
-          {row.patientNumber && (
-            <span className="block text-xs font-mono text-[#287D78]">{row.patientNumber}</span>
-          )}
-        </div>
-      )
-    },
-    { key: 'phone', label: 'Phone' },
-    { key: 'gender', label: 'Gender', render: (val) => val ? val.charAt(0).toUpperCase() + val.slice(1) : 'N/A' },
-    {
-      key: 'bloodGroup',
-      label: 'Blood Group',
-      render: (val) => val ? (
-        <span className="px-2 py-0.5 rounded text-xs font-bold bg-rose-50 text-rose-700 border border-rose-200">{val}</span>
-      ) : '-'
-    },
-    { key: 'createdAt', label: 'Registered', render: (val) => format(new Date(val), 'MMM dd, yyyy') },
-    {
-      key: 'actions', label: 'Actions', render: (_, row) => (
-        <div className="flex space-x-2">
-          <button onClick={(e) => { e.stopPropagation(); navigate(`/patients/${row._id}`); }} className="p-1.5 text-[#287D78] hover:bg-[#E5F4F1] rounded-lg transition-colors" title="View Patient Details"><FiEye size={16} /></button>
-          <button onClick={(e) => { e.stopPropagation(); handleOpenModal(row); }} className="p-1.5 text-teal-700 hover:bg-teal-50 rounded-lg transition-colors" title="Edit Patient"><FiEdit2 size={16} /></button>
-          <button onClick={(e) => { e.stopPropagation(); setSelectedPatient(row); setIsDeleteModalOpen(true); }} className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors" title="Delete Record"><FiTrash2 size={16} /></button>
-        </div>
-      )
-    }
+    { key: 'name', label: sortHeader('name', 'Patient'), sortable: false, render: (_, row) => <span><span className="font-semibold text-dental-ink">{patientName(row)}</span><span className="mt-1 block font-mono text-[11px] text-dental-accent">{row.patientNumber || row.patientId || ''}</span></span> },
+    { key: 'phone', label: sortHeader('phone', 'Phone'), sortable: false },
+    { key: 'email', label: 'Email', sortable: false },
+    { key: 'gender', label: 'Gender', sortable: false, render: (value) => value ? value.charAt(0).toUpperCase() + value.slice(1) : '—' },
+    { key: 'createdAt', label: sortHeader('createdAt', 'Registered'), sortable: false, render: dateLabel },
+    { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => <div className="flex items-center gap-1"><button type="button" className="icon-button h-10 w-10" title="View patient" aria-label={`View ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); navigate(`/patients/${row._id || row.id}`); }}><Eye size={17} /></button>{canEditPatient && <button type="button" className="icon-button h-10 w-10 text-dental-accent" title="Edit patient" aria-label={`Edit ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); openForm(row); }}><UserRoundPen size={17} /></button>}{isAdmin && <button type="button" className="icon-button h-10 w-10 text-rose-700 hover:bg-rose-50" title="Delete patient" aria-label={`Delete ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); setSelectedPatient(row); setConfirmDelete(true); }}><Trash2 size={17} /></button>}</div> },
   ];
 
-  return (
-    <div className="p-6">
-      <div className="flex justify-between items-center mb-6">
-        <div>
-          <h1 className="text-2xl font-bold text-[#123C43]">Patient Electronic Health Records</h1>
-          <p className="text-sm text-slate-500">Comprehensive patient registry and dental clinical profiles</p>
-        </div>
-        <button onClick={() => handleOpenModal()} className="bg-[#287D78] hover:bg-[#123C43] text-white rounded-xl px-4 py-2.5 transition-all flex items-center gap-2 font-medium shadow-sm">
-          + Add Patient
-        </button>
-      </div>
+  return <div className="page-shell animate-fade-in">
+    <div className="page-header"><div><p className="eyebrow">Clinical records</p><h1 className="page-heading mt-2">Patients</h1><p className="page-subtitle">Search and manage patient demographics and care records.</p></div><button type="button" className="btn-primary" onClick={() => openForm()}><Plus size={17} />Add patient</button></div>
+    <section className="panel mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_200px] sm:p-5"><label className="relative block"><Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><span className="sr-only">Search name, phone, email, or patient number</span><input type="search" className="control pl-10" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, phone, email, or patient number" /></label><label><span className="sr-only">Filter by patient status</span><select className="control" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></label></section>
+    <DataTable columns={columns} data={patients} loading={loading} error={error} onRetry={loadPatients} searchable={false} onRowClick={(row) => navigate(`/patients/${row._id || row.id}`)} currentPage={page} totalPages={totalPages} total={total} pageSize={10} onPageChange={setPage} emptyMessage="No patients match this search. Add a patient record to get started." />
 
-      <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-6">
-        <div className="mb-4 relative w-full md:w-96">
-          <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-            <FiSearch className="text-gray-400" />
-          </div>
-          <input
-            type="text"
-            className="w-full rounded-lg border border-gray-300 pl-10 pr-4 py-2 focus:ring-2 focus:ring-sky-500 focus:border-sky-500 outline-none transition"
-            placeholder="Search patients..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-
-        {loading ? (
-          <div className="flex justify-center p-8"><LoadingSpinner /></div>
-        ) : (
-          <DataTable
-            columns={columns}
-            data={patients}
-            onRowClick={(row) => navigate(`/patients/${row._id}`)}
-            pagination={{ currentPage: page, totalPages }}
-            onPageChange={setPage}
-          />
-        )}
-      </div>
-
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={selectedPatient ? "Edit Patient" : "Add New Patient"} size="lg">
-        <form onSubmit={handleSave} className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">First Name</label>
-              <input required type="text" name="firstName" value={formData.firstName} onChange={(e) => setFormData({ ...formData, firstName: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Last Name</label>
-              <input required type="text" name="lastName" value={formData.lastName} onChange={(e) => setFormData({ ...formData, lastName: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Email</label>
-              <input type="email" name="email" value={formData.email} onChange={(e) => setFormData({ ...formData, email: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Phone</label>
-              <input required type="tel" name="phone" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Date of Birth</label>
-              <input required type="date" name="dateOfBirth" value={formData.dateOfBirth} onChange={(e) => setFormData({ ...formData, dateOfBirth: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Gender</label>
-              <select name="gender" value={formData.gender} onChange={(e) => setFormData({ ...formData, gender: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none bg-white">
-                <option value="male">Male</option>
-                <option value="female">Female</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-          </div>
-          
-          <h4 className="font-semibold border-b pb-2">Medical Information</h4>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Blood Group</label>
-              <select name="bloodGroup" value={formData.bloodGroup} onChange={(e) => setFormData({ ...formData, bloodGroup: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none bg-white">
-                <option value="A+">A+</option><option value="A-">A-</option><option value="B+">B+</option><option value="B-">B-</option>
-                <option value="AB+">AB+</option><option value="AB-">AB-</option><option value="O+">O+</option><option value="O-">O-</option>
-              </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Allergies (comma separated)</label>
-              <input type="text" name="allergies" value={formData.allergies} onChange={(e) => setFormData({ ...formData, allergies: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none" />
-            </div>
-            <div className="col-span-2">
-              <label className="block text-sm font-medium text-gray-700 mb-1">Medical History</label>
-              <textarea name="medicalHistory" rows="3" value={formData.medicalHistory} onChange={(e) => setFormData({ ...formData, medicalHistory: e.target.value })} className="w-full rounded-lg border border-gray-300 px-4 py-2 focus:ring-2 focus:ring-sky-500 outline-none"></textarea>
-            </div>
-          </div>
-
-          <div className="flex justify-end space-x-3 pt-4 border-t">
-            <button type="button" onClick={() => setIsModalOpen(false)} className="bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-2 rounded-lg">Cancel</button>
-            <button type="submit" disabled={saving} className="bg-[#287D78] hover:bg-[#123C43] text-white px-5 py-2 rounded-xl font-medium transition-colors shadow-sm">{saving ? 'Saving...' : 'Save Patient'}</button>
-          </div>
-        </form>
-      </Modal>
-
-      <DeleteConfirmModal
-        isOpen={isDeleteModalOpen}
-        onClose={() => setIsDeleteModalOpen(false)}
-        onConfirm={handleDelete}
-        title="Delete Patient"
-        message={`Are you sure you want to delete ${selectedPatient?.firstName} ${selectedPatient?.lastName}? This action cannot be undone.`}
-        loading={saving}
-      />
-    </div>
-  );
+    <Modal isOpen={isModalOpen} onClose={() => !saving && setIsModalOpen(false)} title={selectedPatient ? 'Edit patient record' : 'Add patient'} size="lg">
+      <form onSubmit={savePatient} className="space-y-5">
+        <section><h3 className="mb-3 text-sm font-semibold text-dental-deep">Personal information</h3><div className="grid gap-4 sm:grid-cols-2"><label><span className="field-label">First name *</span><input required className="control" value={form.firstName} onChange={(e) => setForm((current) => ({ ...current, firstName: e.target.value }))} /></label><label><span className="field-label">Last name *</span><input required className="control" value={form.lastName} onChange={(e) => setForm((current) => ({ ...current, lastName: e.target.value }))} /></label><label><span className="field-label">Phone *</span><input required type="tel" className="control" value={form.phone} onChange={(e) => setForm((current) => ({ ...current, phone: e.target.value }))} /></label><label><span className="field-label">Email</span><input type="email" className="control" value={form.email} onChange={(e) => setForm((current) => ({ ...current, email: e.target.value }))} /></label><label><span className="field-label">Date of birth *</span><input required type="date" className="control" value={form.dateOfBirth} onChange={(e) => setForm((current) => ({ ...current, dateOfBirth: e.target.value }))} /></label><label><span className="field-label">Gender *</span><select required className="control" value={form.gender} onChange={(e) => setForm((current) => ({ ...current, gender: e.target.value }))}><option value="female">Female</option><option value="male">Male</option><option value="other">Other</option></select></label></div></section>
+        {(!selectedPatient || canEditMedicalHistory) && <section className="border-t border-dental-border pt-5"><h3 className="mb-3 text-sm font-semibold text-dental-deep">Medical information</h3><div className="grid gap-4 sm:grid-cols-2"><label><span className="field-label">Blood group</span><select className="control" value={form.bloodGroup} onChange={(e) => setForm((current) => ({ ...current, bloodGroup: e.target.value }))}><option value="">Not recorded</option>{['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((group) => <option key={group}>{group}</option>)}</select></label><label><span className="field-label">Allergies</span><input className="control" value={form.allergies} onChange={(e) => setForm((current) => ({ ...current, allergies: e.target.value }))} placeholder="Separate items with commas" /><span className="field-help">Add each allergy separated by a comma.</span></label><label className="sm:col-span-2"><span className="field-label">Medical history</span><textarea rows="3" className="control min-h-24" value={form.medicalHistory} onChange={(e) => setForm((current) => ({ ...current, medicalHistory: e.target.value }))} /></label></div></section>}
+        <section className="border-t border-dental-border pt-5"><h3 className="mb-3 text-sm font-semibold text-dental-deep">Address and emergency contact</h3><div className="grid gap-4 sm:grid-cols-2"><label className="sm:col-span-2"><span className="field-label">Street address</span><input className="control" value={form.street} onChange={(e) => setForm((current) => ({ ...current, street: e.target.value }))} /></label><label><span className="field-label">City</span><input className="control" value={form.city} onChange={(e) => setForm((current) => ({ ...current, city: e.target.value }))} /></label><label><span className="field-label">State</span><input className="control" value={form.state} onChange={(e) => setForm((current) => ({ ...current, state: e.target.value }))} /></label><label><span className="field-label">ZIP / postal code</span><input className="control" value={form.zipCode} onChange={(e) => setForm((current) => ({ ...current, zipCode: e.target.value }))} /></label><label><span className="field-label">Emergency contact</span><input className="control" value={form.emergencyName} onChange={(e) => setForm((current) => ({ ...current, emergencyName: e.target.value }))} /></label><label><span className="field-label">Contact phone</span><input type="tel" className="control" value={form.emergencyPhone} onChange={(e) => setForm((current) => ({ ...current, emergencyPhone: e.target.value }))} /></label><label><span className="field-label">Relationship</span><input className="control" value={form.emergencyRelation} onChange={(e) => setForm((current) => ({ ...current, emergencyRelation: e.target.value }))} /></label></div></section>
+        {formError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800">{formError}</p>}
+        <div className="flex flex-col-reverse gap-3 border-t border-dental-border pt-4 sm:flex-row sm:justify-end"><button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)} disabled={saving}>Cancel</button><button type="submit" className="btn-primary" disabled={saving}>{saving ? <RotateCw size={16} className="animate-spin" /> : <Plus size={16} />}{selectedPatient ? 'Save changes' : 'Save patient'}</button></div>
+      </form>
+    </Modal>
+    <DeleteConfirmModal isOpen={confirmDelete} onClose={() => !saving && setConfirmDelete(false)} onConfirm={deletePatient} itemName={patientName(selectedPatient)} isDeleting={saving} title="Delete patient record" />
+  </div>;
 }
