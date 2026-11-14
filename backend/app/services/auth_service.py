@@ -275,6 +275,11 @@ async def record_login(
     selected_role: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Update login counters and write login/role-hint audit entries."""
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="DentCare clinic database is currently unavailable. Please retry in a few moments."
+        )
     user_id = user.get("_id") or user.get("id")
     if not isinstance(user_id, ObjectId):
         user_id = ObjectId(str(user_id)) if ObjectId.is_valid(str(user_id or "")) else None

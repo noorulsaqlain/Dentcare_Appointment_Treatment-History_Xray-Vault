@@ -22,6 +22,11 @@ async def get_me(
     db: AsyncDatabase = Depends(get_database)
 ):
     """Resolve, provision, and record the authoritative profile for this login."""
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="DentCare clinic database is currently unavailable. Please retry in a few moments."
+        )
     request_id = getattr(request.state, "request_id", "unknown")
     client_ip = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent")
