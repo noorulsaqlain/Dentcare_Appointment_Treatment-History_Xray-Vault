@@ -223,6 +223,7 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
 
     await database.treatments.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
     await database.xrays.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
+    await database.xray_files.create_index([("xrayId", ASCENDING)], unique=True)
     invoice_number_keys = [("clinicId", ASCENDING), ("invoiceNumber", ASCENDING)]
     invoice_number_filter = {"invoiceNumber": {"$type": "string"}}
     async for index in await database.invoices.list_indexes():

@@ -89,11 +89,11 @@ async def test_suspended_account_blocked_403(async_client):
 
 # 3. RBAC ROLE PERMISSIONS & PRIVILEGE ESCALATION
 @pytest.mark.asyncio
-async def test_receptionist_can_read_treatments_200(async_client):
-    """Receptionists have read-only access to the treatment list."""
+async def test_receptionist_cannot_read_treatments_403(async_client):
+    """Treatment records are clinical data and remain unavailable to receptionists."""
     token = create_test_clerk_token(sub="user_reception_123")
     resp = await async_client.get("/api/treatments", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio

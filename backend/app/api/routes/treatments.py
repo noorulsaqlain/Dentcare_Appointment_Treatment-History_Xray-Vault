@@ -2,7 +2,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Request, status, Query
 from pymongo.asynchronous.database import AsyncDatabase
 from app.database.connection import get_database
-from app.api.deps import get_current_user, require_roles
+from app.api.deps import require_roles
 from app.schemas.treatment import TreatmentCreateSchema, TreatmentUpdateSchema
 from app.services import treatment_service
 
@@ -17,7 +17,7 @@ async def list_treatments(
     status: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=100),
-    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     return await treatment_service.get_treatments(
@@ -34,7 +34,7 @@ async def list_treatments(
 @router.get("/patient/{patient_id}", status_code=status.HTTP_200_OK)
 async def get_patient_treatments(
     patient_id: str,
-    current_user: dict = Depends(get_current_user),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "patient")),
     db: AsyncDatabase = Depends(get_database)
 ):
     return await treatment_service.get_patient_treatments(db, patient_id, current_user)

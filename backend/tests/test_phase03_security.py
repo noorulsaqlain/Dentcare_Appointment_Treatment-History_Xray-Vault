@@ -7,6 +7,7 @@ from bson import ObjectId
 from app.database.connection import get_database, get_database_if_available
 from app.main import app
 from tests.conftest import create_test_clerk_token
+from app.core.config import settings
 
 
 ROLE_SUBJECTS = {
@@ -29,7 +30,7 @@ def auth(role):
         ("/api/admin/users", {"administrator"}),
         ("/api/admin/audit-log", {"administrator"}),
         ("/api/xrays", {"administrator", "dentist"}),
-        ("/api/treatments", {"administrator", "dentist", "receptionist"}),
+        ("/api/treatments", {"administrator", "dentist"}),
         ("/api/dashboard/stats", {"administrator", "dentist", "receptionist"}),
     ],
 )
@@ -47,6 +48,138 @@ async def test_wrong_role_request_is_audited(async_client, mock_db):
     event = await mock_db.audit_logs.find_one({"action": "DENIED_ACCESS"})
     assert event is not None
     assert event["details"]["reason"] == "role_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_receptionist_patient_response_hides_clinical_details(async_client, mock_db):
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    patient_id = ObjectId()
+    await mock_db.patients.insert_one({
+        "_id": patient_id,
+        "clinicId": clinic_id,
+        "name": "Private Chart",
+        "phone": "555-0100",
+        "medicalHistory": "Clinical note",
+        "allergies": ["penicillin"],
+        "bloodGroup": "A+",
+    })
+    await mock_db.treatments.insert_one({
+        "_id": ObjectId(),
+        "clinicId": clinic_id,
+        "patient": patient_id,
+        "diagnosis": "Private diagnosis",
+    })
+
+    response = await async_client.get(f"/api/patients/{patient_id}", headers=auth("receptionist"))
+    assert response.status_code == 200
+    record = response.json()["data"]
+    assert not {"medicalHistory", "allergies", "bloodGroup"}.intersection(record)
+
+    history = await async_client.get(f"/api/patients/{patient_id}/history", headers=auth("receptionist"))
+    assert history.status_code == 200
+    assert history.json()["data"]["treatments"] == []
+    assert history.json()["data"]["xrays"] == []
+
+
+@pytest.mark.asyncio
+async def test_dentist_cannot_open_unassigned_patient_chart(async_client, mock_db):
+    patient_id = ObjectId()
+    await mock_db.patients.insert_one({
+        "_id": patient_id,
+        "clinicId": ObjectId("60d5ec49f1b2c82e88a67890"),
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a33333"),
+        "name": "Other Doctor Patient",
+    })
+    response = await async_client.get(f"/api/patients/{patient_id}", headers=auth("dentist"))
+    assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_dentist_appointment_redacts_unassigned_patient_clinical_details(async_client, mock_db):
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    patient_id = ObjectId()
+    await mock_db.patients.insert_one({
+        "_id": patient_id,
+        "clinicId": clinic_id,
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a33333"),
+        "firstName": "Private",
+        "lastName": "Patient",
+        "allergies": ["penicillin"],
+        "medicalHistory": "Private medical history",
+        "bloodGroup": "A+",
+    })
+    await mock_db.appointments.insert_one({
+        "_id": ObjectId(),
+        "clinicId": clinic_id,
+        "patient": patient_id,
+        "dentist": ObjectId("60d5ec49f1b2c82e88a22222"),
+        "status": "scheduled",
+        "date": datetime.now(timezone.utc),
+    })
+
+    response = await async_client.get("/api/appointments", headers=auth("dentist"))
+    assert response.status_code == 200
+    patient = response.json()["data"][0]["patient"]
+    assert patient["fullName"] == "Private Patient"
+    assert not {"allergies", "medicalHistory", "bloodGroup"}.intersection(patient)
+
+
+@pytest.mark.asyncio
+async def test_dentist_dashboard_analytics_are_limited_to_assigned_patients(async_client, mock_db):
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    assigned_patient_id = ObjectId()
+    other_patient_id = ObjectId()
+    await mock_db.patients.insert_one({
+        "_id": assigned_patient_id,
+        "clinicId": clinic_id,
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a22222"),
+        "name": "Assigned Patient",
+    })
+    await mock_db.patients.insert_one({
+        "_id": other_patient_id,
+        "clinicId": clinic_id,
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a33333"),
+        "name": "Other Patient",
+    })
+    for patient_id in (assigned_patient_id, other_patient_id):
+        await mock_db.treatments.insert_one({"clinicId": clinic_id, "patient": patient_id, "status": "planned"})
+        await mock_db.xrays.insert_one({"clinicId": clinic_id, "patient": patient_id})
+    today = datetime.now()
+    await mock_db.appointments.insert_one({
+        "clinicId": clinic_id,
+        "dentist": ObjectId("60d5ec49f1b2c82e88a22222"),
+        "patient": assigned_patient_id,
+        "date": today,
+        "status": "scheduled",
+    })
+    await mock_db.appointments.insert_one({
+        "clinicId": clinic_id,
+        "dentist": ObjectId("60d5ec49f1b2c82e88a33333"),
+        "patient": other_patient_id,
+        "date": today,
+        "status": "scheduled",
+    })
+
+    response = await async_client.get("/api/dashboard/stats", headers=auth("dentist"))
+    assert response.status_code == 200
+    stats = response.json()["data"]
+    assert stats["totalPatients"] == 1
+    assert stats["totalTreatments"] == 1
+    assert stats["totalXRays"] == 1
+    assert stats["totalAppointmentsToday"] == 1
+    assert stats["monthlyRevenue"] == 0
+
+
+@pytest.mark.asyncio
+async def test_dentist_cannot_view_clinic_revenue_trends(async_client):
+    response = await async_client.get("/api/dashboard/revenue-trends", headers=auth("dentist"))
+    assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_receptionist_cannot_open_patient_treatment_endpoint(async_client):
+    response = await async_client.get(f"/api/treatments/patient/{ObjectId()}", headers=auth("receptionist"))
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -234,7 +367,12 @@ async def test_patient_delete_is_blocked_when_related_records_exist(async_client
 async def test_xray_upload_rejects_executable_and_mismatched_file_types(async_client, mock_db):
     patient_id = ObjectId()
     clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
-    await mock_db.patients.insert_one({"_id": patient_id, "clinicId": clinic_id, "name": "X-Ray Patient"})
+    await mock_db.patients.insert_one({
+        "_id": patient_id,
+        "clinicId": clinic_id,
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a22222"),
+        "name": "X-Ray Patient",
+    })
     headers = auth("dentist")
 
     executable = await async_client.post(
@@ -253,6 +391,37 @@ async def test_xray_upload_rejects_executable_and_mismatched_file_types(async_cl
         files={"file": ("scan.png", jpeg_bytes, "image/png")},
     )
     assert mismatch.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_xray_upload_and_stream_use_mongodb_storage(async_client, mock_db, monkeypatch):
+    monkeypatch.setattr(settings, "XRAY_STORAGE_BACKEND", "mongodb")
+    patient_id = ObjectId()
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    await mock_db.patients.insert_one({
+        "_id": patient_id,
+        "clinicId": clinic_id,
+        "assignedDentist": ObjectId("60d5ec49f1b2c82e88a22222"),
+        "name": "Durable X-Ray Patient",
+    })
+    image_bytes = bytes.fromhex("ffd8ffe000104a46494600010100000100010000")
+    uploaded = await async_client.post(
+        "/api/xrays/upload",
+        headers=auth("dentist"),
+        data={"patientId": str(patient_id)},
+        files={"file": ("patient scan.jpg", image_bytes, "image/jpeg")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    xray = uploaded.json()["data"]
+    assert xray["fileStorage"] == "mongodb"
+    assert "filePath" not in xray
+    stored = await mock_db.xray_files.find_one({"xrayId": ObjectId(xray["_id"])})
+    assert stored["data"] == image_bytes
+
+    streamed = await async_client.get(f"/api/xrays/{xray['_id']}/file", headers=auth("dentist"))
+    assert streamed.status_code == 200
+    assert streamed.content == image_bytes
+    assert streamed.headers["content-type"] == "image/jpeg"
 
 
 @pytest.mark.asyncio

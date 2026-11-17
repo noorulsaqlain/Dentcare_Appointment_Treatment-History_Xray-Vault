@@ -184,6 +184,18 @@ class MockCollection:
                 return False
         return True
 
+    @staticmethod
+    def _project(doc, projection):
+        if not projection:
+            return doc
+        included = {key for key, enabled in projection.items() if enabled and key != "_id"}
+        if included:
+            result = {key: doc[key] for key in included if key in doc}
+            if projection.get("_id", 1) and "_id" in doc:
+                result["_id"] = doc["_id"]
+            return result
+        return {key: value for key, value in doc.items() if projection.get(key, 1) != 0}
+
     async def find_one(self, query=None, projection=None, sort=None):
         if query is None:
             query = {}
@@ -193,16 +205,11 @@ class MockCollection:
             matching.sort(key=lambda item: item.get(key) or "", reverse=direction < 0)
         for d in matching:
             res = copy.deepcopy(d)
-            if projection and "password" in projection and projection["password"] == 0:
-                res.pop("password", None)
-            return res
+            return self._project(res, projection)
         return None
 
     def find(self, query=None, projection=None):
-        matching = [copy.deepcopy(d) for d in self.docs if self._matches(d, query or {})]
-        if projection and "password" in projection and projection["password"] == 0:
-            for item in matching:
-                item.pop("password", None)
+        matching = [self._project(copy.deepcopy(d), projection) for d in self.docs if self._matches(d, query or {})]
         return MockCursor(matching)
 
     async def insert_one(self, doc):
@@ -304,6 +311,7 @@ class MockDatabase:
         self.clinics = MockCollection()
         self.clerk_webhook_events = MockCollection()
         self.xrays = MockCollection()
+        self.xray_files = MockCollection()
         self.invoices = MockCollection()
         self.sequences = MockCollection()
 

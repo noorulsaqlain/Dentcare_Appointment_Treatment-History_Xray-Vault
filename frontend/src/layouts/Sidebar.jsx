@@ -13,7 +13,7 @@ const menus = {
     ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['AI Assistant', '/ai-assistant', Sparkles],
   ],
   receptionist: [
-    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Billing', '/billing', CreditCard], ['Treatments', '/treatments', Activity],
+    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Billing', '/billing', CreditCard],
   ],
   patient: [
     ['Dashboard', '/dashboard', House], ['My Appointments', '/my-appointments', CalendarHeart], ['My Treatments', '/my-treatments', Stethoscope], ['My X-Rays', '/my-xrays', Image], ['My Invoices', '/my-invoices', CreditCard],

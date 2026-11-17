@@ -45,7 +45,7 @@ export default function App() {
             <Route path="/patients/:id" element={withSuspense(<PatientDetail />)} />
           </Route>
           <Route path="/appointments" element={withSuspense(<Appointments />)} />
-          <Route element={<ProtectedRoute roles={['administrator', 'dentist', 'receptionist']} />}>
+          <Route element={<ProtectedRoute roles={ClinicalRoles} />}>
             <Route path="/treatments" element={withSuspense(<Treatments />)} />
           </Route>
           <Route element={<ProtectedRoute roles={ClinicalRoles} />}>
