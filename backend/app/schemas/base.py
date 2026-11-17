@@ -2,6 +2,27 @@ from typing import Any, Optional
 from bson import ObjectId
 from pydantic import BaseModel, ConfigDict, field_validator
 from pydantic_core import core_schema
+import unicodedata
+
+
+class SafeInputModel(BaseModel):
+    """Normalize request text and remove unsafe control characters at the API boundary."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def sanitize_text_inputs(cls, value: Any) -> Any:
+        def clean(text: str) -> str:
+            return "".join(
+                char for char in text
+                if unicodedata.category(char) != "Cc" or char in "\n\t\r"
+            ).strip()
+
+        if isinstance(value, str):
+            return clean(value)
+        if isinstance(value, list):
+            return [clean(item) if isinstance(item, str) else item for item in value]
+        return value
 
 
 class PyObjectId(str):

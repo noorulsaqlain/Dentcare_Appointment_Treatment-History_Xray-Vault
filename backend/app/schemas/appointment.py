@@ -1,5 +1,6 @@
 from typing import Optional, Literal
-from pydantic import BaseModel, Field
+from pydantic import Field
+from app.schemas.base import SafeInputModel
 
 AppointmentType = Literal[
     "checkup", "cleaning", "filling", "root-canal", 
@@ -11,29 +12,29 @@ AppointmentStatus = Literal[
 ]
 
 
-class AppointmentCreateSchema(BaseModel):
-    patientId: str
-    dentistId: Optional[str] = None
-    date: str
+class AppointmentCreateSchema(SafeInputModel):
+    patientId: str = Field(..., min_length=24, max_length=64)
+    dentistId: Optional[str] = Field(None, max_length=64)
+    date: str = Field(..., min_length=8, max_length=32)
     startTime: str = Field(..., pattern=r"^\d{2}:\d{2}$")
     endTime: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
-    duration: int = 30
+    duration: int = Field(default=30, ge=5, le=480)
     type: AppointmentType = "checkup"
-    notes: Optional[str] = ""
+    notes: Optional[str] = Field("", max_length=2000)
 
 
-class AppointmentUpdateSchema(BaseModel):
-    dentistId: Optional[str] = None
-    date: Optional[str] = None
-    startTime: Optional[str] = None
-    endTime: Optional[str] = None
-    duration: Optional[int] = None
+class AppointmentUpdateSchema(SafeInputModel):
+    dentistId: Optional[str] = Field(None, max_length=64)
+    date: Optional[str] = Field(None, min_length=8, max_length=32)
+    startTime: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
+    endTime: Optional[str] = Field(None, pattern=r"^\d{2}:\d{2}$")
+    duration: Optional[int] = Field(None, ge=5, le=480)
     type: Optional[AppointmentType] = None
     status: Optional[AppointmentStatus] = None
-    notes: Optional[str] = None
-    cancellationReason: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=2000)
+    cancellationReason: Optional[str] = Field(None, max_length=500)
 
 
-class AppointmentStatusUpdateSchema(BaseModel):
+class AppointmentStatusUpdateSchema(SafeInputModel):
     status: AppointmentStatus
-    cancellationReason: Optional[str] = None
+    cancellationReason: Optional[str] = Field(None, max_length=500)

@@ -1,4 +1,4 @@
-from typing import List, Union, Optional
+from typing import List, Union, Optional, Literal
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     VERSION: str = "1.0.0"
     API_V1_PREFIX: str = "/api"
     PORT: int = 8000
-    HOST: str = "0.0.0.0"
+    HOST: str = "127.0.0.1"
     ENVIRONMENT: str = Field(
         default="development",
         validation_alias=AliasChoices("APP_ENV", "ENVIRONMENT")
@@ -70,6 +70,7 @@ class Settings(BaseSettings):
 
     # Storage Vault
     STORAGE_VAULT_DIR: str = "./storage/vault"
+    XRAY_STORAGE_BACKEND: Literal["local", "mongodb"] = "local"
     MAX_UPLOAD_SIZE_BYTES: int = 15728640  # 15 MB
 
     @field_validator("CORS_ORIGINS", mode="before")
