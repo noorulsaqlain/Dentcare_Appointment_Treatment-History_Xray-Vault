@@ -86,14 +86,25 @@ async def _connect_to_mongo_locked() -> None:
     step = "client_initialization"
     try:
         if mongo_client is None:
+            client_kwargs = {
+                "serverSelectionTimeoutMS": 30000,
+                "connectTimeoutMS": 20000,
+                "socketTimeoutMS": 30000,
+                "maxPoolSize": 50,
+                "minPoolSize": 0,
+                "maxIdleTimeMS": 45000,
+                "retryWrites": True,
+                "appName": "DentCare API",
+            }
+            try:
+                import certifi
+                client_kwargs["tlsCAFile"] = certifi.where()
+            except ImportError:
+                pass
+
             mongo_client = AsyncMongoClient(
                 settings.MONGO_URI,
-                serverSelectionTimeoutMS=8000,
-                connectTimeoutMS=8000,
-                maxPoolSize=50,
-                minPoolSize=1,
-                retryWrites=True,
-                appName="DentCare API",
+                **client_kwargs,
             )
             client = mongo_client
         db = mongo_client[settings.DB_NAME]
