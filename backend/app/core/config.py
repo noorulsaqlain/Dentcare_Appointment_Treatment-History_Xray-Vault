@@ -1,7 +1,8 @@
 from typing import List, Union, Optional, Literal
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
+from urllib.parse import urlsplit
 import json
 
 BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
@@ -51,6 +52,25 @@ class Settings(BaseSettings):
         description="Svix signing secret for Clerk webhooks"
     )
 
+    # Environment-managed staff accounts. Passwords are hashed before they reach MongoDB.
+    STAFF_JWT_SECRET: str = ""
+    STAFF_ADMIN_EMAIL: str = ""
+    STAFF_ADMIN_NAME: str = ""
+    STAFF_ADMIN_PASSWORD: str = ""
+    STAFF_RECEPTION_EMAIL: str = ""
+    STAFF_RECEPTION_NAME: str = ""
+    STAFF_RECEPTION_PASSWORD: str = ""
+    STAFF_DOCTOR_EMAIL: str = ""
+    STAFF_DOCTOR_NAME: str = ""
+    STAFF_DOCTOR_PASSWORD: str = ""
+    STAFF_DOCTOR_DEGREE: str = "BDS"
+    STAFF_DOCTOR_SPECIALIZATION: str = "FCPS (Orthodontics)"
+    STAFF_DOCTOR_EXPERIENCE_YEARS: int = 12
+    STAFF_DOCTOR_CONSULTATION_FEE_PKR: int = 3000
+    STAFF_DOCTOR_WEEKLY_TIMINGS: str = "Monday-Saturday, 10:00-18:00"
+    STAFF_DOCTOR_BIO: str = "Dr. Ayesha Khan provides orthodontic care focused on comfortable, clear treatment plans."
+    STAFF_DOCTOR_PHOTO: str = "/images/login-doctor.webp"
+
     # Database
     MONGO_URI: str = Field(
         default="",
@@ -62,10 +82,11 @@ class Settings(BaseSettings):
     )
     DEFAULT_CLINIC_ID: str = "dentcare-default"
     DEFAULT_CLINIC_NAME: str = "DentCare Clinic"
+    CLINIC_TIMEZONE: str = "Asia/Karachi"
 
     # AI Integrations
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-1.5-flash"
+    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     OPENAI_API_KEY: str = ""
 
     # Storage Vault
@@ -96,6 +117,50 @@ class Settings(BaseSettings):
             except Exception:
                 return [party.strip() for party in v.split(",") if party.strip()]
         return v
+
+    @field_validator("STAFF_DOCTOR_EXPERIENCE_YEARS", mode="before")
+    @classmethod
+    def default_doctor_experience(cls, value):
+        return 12 if value is None or str(value).strip() == "" else value
+
+    @field_validator("STAFF_DOCTOR_CONSULTATION_FEE_PKR", mode="before")
+    @classmethod
+    def default_doctor_fee(cls, value):
+        return 3000 if value is None or str(value).strip() == "" else value
+
+    @field_validator("CLINIC_TIMEZONE", mode="before")
+    @classmethod
+    def default_clinic_timezone(cls, value):
+        return str(value or "").strip() or "Asia/Karachi"
+
+    @model_validator(mode="after")
+    def require_single_secure_production_origin(self):
+        if str(self.ENVIRONMENT).strip().lower() != "production":
+            return self
+
+        origins = self.CORS_ORIGINS if isinstance(self.CORS_ORIGINS, list) else [self.CORS_ORIGINS]
+        if len(origins) != 1:
+            raise ValueError("Production CORS_ORIGINS must contain exactly the frontend origin")
+
+        origin = str(origins[0]).strip()
+        parsed = urlsplit(origin)
+        try:
+            parsed.port  # validate malformed port values
+        except ValueError as exc:
+            raise ValueError("Production CORS_ORIGINS must be a valid HTTPS origin") from exc
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+            or "*" in origin
+            or origin != f"https://{parsed.netloc}"
+        ):
+            raise ValueError("Production CORS_ORIGINS must be one exact HTTPS frontend origin without a path")
+        return self
 
 
 settings = Settings()

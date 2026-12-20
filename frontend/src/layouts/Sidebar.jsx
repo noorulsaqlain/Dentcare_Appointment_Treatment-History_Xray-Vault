@@ -3,20 +3,21 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { Activity, CalendarDays, CalendarHeart, CreditCard, House, Image, LogOut, PanelLeftClose, PanelLeftOpen, ScrollText, ShieldCheck, Sparkles, Stethoscope, UserRound, UsersRound, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from '../components/common';
+import BrandLogo from '../components/common/BrandLogo';
 
 const iconSize = 19;
 const menus = {
   administrator: [
-    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['Billing', '/billing', CreditCard], ['AI Assistant', '/ai-assistant', Sparkles], ['Users', '/admin', ShieldCheck], ['Audit Log', '/audit-log', ScrollText],
+    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['Billing', '/billing', CreditCard], ['Users', '/admin', ShieldCheck], ['Audit Log', '/audit-log', ScrollText],
   ],
   dentist: [
-    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['AI Assistant', '/ai-assistant', Sparkles],
+    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image],
   ],
   receptionist: [
     ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Billing', '/billing', CreditCard],
   ],
   patient: [
-    ['Dashboard', '/dashboard', House], ['My Appointments', '/my-appointments', CalendarHeart], ['My Treatments', '/my-treatments', Stethoscope], ['My X-Rays', '/my-xrays', Image], ['My Invoices', '/my-invoices', CreditCard],
+    ['Dashboard', '/dashboard', House], ['My Appointments', '/my-appointments', CalendarHeart], ['My Treatments', '/my-treatments', Stethoscope], ['My X-Rays', '/my-xrays', Image], ['My Invoices', '/my-invoices', CreditCard], ['AI Assistant', '/ai-assistant', Sparkles],
   ],
 };
 
@@ -34,14 +35,13 @@ export default function Sidebar({ isOpen, onClose, collapsed, onCollapse }) {
     <aside className={`fixed inset-y-0 left-0 z-50 flex w-[288px] flex-col bg-dental-deep text-white shadow-2xl transition-all duration-200 ${collapsed ? 'lg:w-[88px]' : 'lg:w-72'} ${isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`} aria-label="Primary navigation">
       <div className={`flex h-[76px] shrink-0 items-center border-b border-white/10 px-5 ${collapsed ? 'lg:justify-center lg:px-2' : ''}`}>
         <NavLink to="/dashboard" onClick={onClose} className="flex min-w-0 items-center gap-3" aria-label="DentCare dashboard">
-          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-dental-accent text-white shadow-lg shadow-black/15"><Stethoscope size={23} strokeWidth={1.9} /></span>
-          <span className={collapsed ? 'lg:hidden' : ''}><span className="block text-lg font-bold tracking-tight">DentCare</span><span className="block text-[11px] text-teal-100/65">Practice workspace</span></span>
+          <BrandLogo className="h-11 w-11" />
+          <span className={collapsed ? 'lg:hidden' : ''}><span className="block text-lg font-bold tracking-tight">DentCare</span></span>
         </NavLink>
         <button onClick={onClose} className="ml-auto flex h-10 w-10 items-center justify-center rounded-xl text-teal-50/80 hover:bg-white/10 lg:hidden" aria-label="Close menu"><X size={20} /></button>
         <button onClick={onCollapse} className="ml-auto hidden h-10 w-10 items-center justify-center rounded-xl text-teal-50/80 hover:bg-white/10 lg:flex" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>{collapsed ? <PanelLeftOpen size={19} /> : <PanelLeftClose size={19} />}</button>
       </div>
-      <div className={`px-5 pb-2 pt-6 ${collapsed ? 'lg:hidden' : ''}`}><p className="text-[11px] font-semibold uppercase tracking-[.15em] text-teal-100/55">Workspace</p></div>
-      <nav className={`scrollbar-thin flex-1 space-y-1 overflow-y-auto px-3 pb-5 ${collapsed ? 'lg:px-2' : ''}`}>
+      <nav className={`scrollbar-thin flex-1 space-y-1 overflow-y-auto px-3 pb-5 pt-5 ${collapsed ? 'lg:px-2' : ''}`}>
         {links.map(([label, path, Icon]) => <NavLink key={path} to={path} end={path === '/dashboard'} onClick={onClose} title={collapsed ? label : undefined} className={({ isActive }) => `sidebar-link ${isActive ? 'sidebar-link-active' : ''} ${collapsed ? 'lg:justify-center lg:px-0' : ''}`}>
           <Icon size={iconSize} strokeWidth={1.8} className="shrink-0" /><span className={collapsed ? 'lg:hidden' : ''}>{label}</span>
         </NavLink>)}

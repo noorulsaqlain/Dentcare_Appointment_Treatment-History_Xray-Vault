@@ -64,14 +64,20 @@ def belongs_to_clinic(record: Dict[str, Any], user: Dict[str, Any]) -> bool:
 
 async def get_linked_patient(db: AsyncDatabase, user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Finds the patient record linked to an authenticated patient account."""
+    if not user.get("clinicId"):
+        return None
+    clerk_user_id = str(user.get("clerkId") or "").strip()
+    if clerk_user_id:
+        return await db.patients.find_one(clinic_scope(user, {"clerkUserId": clerk_user_id}))
+
     clauses = []
     email = str(user.get("email") or "").strip()
-    if email:
-        clauses.append({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
     user_id = str(user.get("id") or "")
     if ObjectId.is_valid(user_id):
         clauses.extend([{"userId": ObjectId(user_id)}, {"userId": user_id}])
-    if not clauses or not user.get("clinicId"):
+    if not clauses and email:
+        clauses.append({"email": {"$regex": f"^{re.escape(email)}$", "$options": "i"}})
+    if not clauses:
         return None
     return await db.patients.find_one(clinic_scope(user, {"$or": clauses}))
 

@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -7,6 +8,7 @@ from app.schemas.treatment import TreatmentCreateSchema, TreatmentUpdateSchema
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
 from app.services.record_access import clinic_scope, patient_scope, get_linked_patient, is_same_record_id, record_id_values
+from app.services.reference_lookup import reference_ids, load_reference_map
 from app.domain.clinical_rules import are_valid_tooth_numbers, can_transition_treatment
 
 
@@ -36,11 +38,17 @@ async def get_treatments(
             return {"success": True, "count": 0, "pagination": {"page": page, "limit": limit, "totalPages": 1, "total": 0}, "data": []}
         filters.append({"$or": [{"dentist": {"$in": dentist_values}}, {"dentistId": {"$in": dentist_values}}]})
 
-    if patient_id and ObjectId.is_valid(patient_id):
+    if patient_id:
+        if not ObjectId.is_valid(patient_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
         filters.append({"$or": [{"patient": ObjectId(patient_id)}, {"patientId": ObjectId(patient_id)}]})
-    if dentist_id and ObjectId.is_valid(dentist_id):
+    if dentist_id:
+        if not ObjectId.is_valid(dentist_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
         filters.append({"$or": [{"dentist": ObjectId(dentist_id)}, {"dentistId": ObjectId(dentist_id)}]})
     if status_filter:
+        if status_filter not in {"planned", "in-progress", "completed"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid treatment status filter")
         filters.append({"status": status_filter})
 
     query: Dict[str, Any] = filters[0] if len(filters) == 1 else {"$and": filters}
@@ -52,12 +60,16 @@ async def get_treatments(
         cursor = cursor.skip(skip).limit(limit)
 
     raw_treatments = await cursor.to_list(length=limit if limit > 0 else None)
+    patients, dentists = await asyncio.gather(
+        load_reference_map(db.patients, reference_ids(raw_treatments, "patient", "patientId"), clinic_scope(user), {"firstName": 1, "lastName": 1, "name": 1}),
+        load_reference_map(db.users, reference_ids(raw_treatments, "dentist", "dentistId"), clinic_scope(user), {"name": 1, "specialization": 1}),
+    )
     results = []
     for t in raw_treatments:
         serialized = serialize_doc(t)
         pat_id = t.get("patient") or t.get("patientId")
         if pat_id and isinstance(pat_id, ObjectId):
-            pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}), {"firstName": 1, "lastName": 1, "name": 1})
+            pat = patients.get(pat_id)
             if pat:
                 pat_ser = serialize_doc(pat)
                 first = pat.get("firstName", "")
@@ -67,7 +79,7 @@ async def get_treatments(
 
         dent_id = t.get("dentist") or t.get("dentistId")
         if dent_id and isinstance(dent_id, ObjectId):
-            dent = await db.users.find_one(clinic_scope(user, {"_id": dent_id}), {"name": 1, "specialization": 1})
+            dent = dentists.get(dent_id)
             if dent:
                 serialized["dentist"] = serialize_doc(dent)
         results.append(serialized)
@@ -88,9 +100,11 @@ async def get_treatments(
 async def get_patient_treatments(
     db: AsyncDatabase,
     patient_id: str,
-    user: Dict[str, Any]
+    user: Dict[str, Any],
+    page: int = 1,
+    limit: int = 20,
 ) -> Dict[str, Any]:
-    """Retrieves all treatments for a specific patient."""
+    """Retrieves a paginated treatment history for a specific patient."""
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
     patient = await db.patients.find_one(patient_scope(user, {"_id": ObjectId(patient_id)}))
@@ -100,7 +114,7 @@ async def get_patient_treatments(
         linked_patient = await get_linked_patient(db, user)
         if not linked_patient or not is_same_record_id(patient_id, linked_patient.get("_id")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-    return await get_treatments(db, user, patient_id=patient_id, limit=0)
+    return await get_treatments(db, user, patient_id=patient_id, page=page, limit=limit)
 
 
 async def get_treatment_by_id(

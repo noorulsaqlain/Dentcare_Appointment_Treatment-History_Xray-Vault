@@ -13,6 +13,7 @@ logger = logging.getLogger("dentcare.database")
 client: Optional[AsyncMongoClient] = None
 db: Optional[AsyncDatabase] = None
 database_ready = False
+_database_initialized = False
 connection_failure_category: Optional[str] = None
 _connection_checked_at: Optional[str] = None
 _connection_lock = asyncio.Lock()
@@ -78,7 +79,7 @@ async def connect_to_mongo() -> None:
 
 async def _connect_to_mongo_locked() -> None:
     """Connect or reuse the process-wide client; caller owns the connection lock."""
-    global client, db, database_ready, connection_failure_category
+    global client, db, database_ready, connection_failure_category, _database_initialized
     global _connection_checked_at, _retry_delay_seconds, _next_retry_at
 
     logger.info("Connecting to MongoDB...")
@@ -111,10 +112,15 @@ async def _connect_to_mongo_locked() -> None:
         step = "ping"
         await mongo_client.admin.command("ping")
         logger.info("MongoDB ping succeeded for database: %s", settings.DB_NAME)
-        step = "index_initialization"
-        await ensure_indexes(db)
-        step = "default_clinic_initialization"
-        await ensure_default_clinic(db)
+        if not _database_initialized:
+            step = "index_initialization"
+            await ensure_indexes(db)
+            step = "default_clinic_initialization"
+            await ensure_default_clinic(db)
+            step = "staff_account_initialization"
+            from app.core.staff_auth import seed_staff_accounts
+            await seed_staff_accounts(db)
+            _database_initialized = True
         database_ready = True
         connection_failure_category = None
         _connection_checked_at = _checked_at()
@@ -157,11 +163,12 @@ def seconds_until_mongo_retry() -> float:
 
 async def close_mongo_connection() -> None:
     """Closes the one process-wide MongoDB client pool."""
-    global client, db, database_ready, connection_failure_category, _connection_checked_at
+    global client, db, database_ready, connection_failure_category, _connection_checked_at, _database_initialized
     mongo_client = client
     client = None
     db = None
     database_ready = False
+    _database_initialized = False
     connection_failure_category = None
     _connection_checked_at = _checked_at()
     if mongo_client:
@@ -204,6 +211,9 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
     await database.users.create_index([("clinicId", ASCENDING), ("role", ASCENDING)])
     await database.users.create_index([("status", ASCENDING)])
 
+    await database.users_staff.create_index([("email", ASCENDING)], unique=True)
+    await database.users_staff.create_index([("role", ASCENDING)], unique=True)
+
     patient_number_keys = [("clinicId", ASCENDING), ("patientNumber", ASCENDING)]
     patient_number_filter = {"patientNumber": {"$type": "string"}}
     async for index in await database.patients.list_indexes():
@@ -223,6 +233,17 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
         unique=True,
         partialFilterExpression=patient_user_filter,
     )
+    clerk_patient_filter = {"clerkUserId": {"$type": "string", "$gt": ""}}
+    async for index in await database.patients.list_indexes():
+        if list(index.get("key", {}).items()) == [("clerkUserId", ASCENDING)] and (
+            not index.get("unique") or index.get("partialFilterExpression") != clerk_patient_filter
+        ):
+            await database.patients.drop_index(index["name"])
+    await database.patients.create_index(
+        [("clerkUserId", ASCENDING)],
+        unique=True,
+        partialFilterExpression=clerk_patient_filter,
+    )
     await database.patients.create_index([("clinicId", ASCENDING), ("createdAt", ASCENDING)])
     await database.patients.create_index([("phone", ASCENDING)])
     await database.patients.create_index([("name", ASCENDING)])
@@ -231,9 +252,31 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
         [("clinicId", ASCENDING), ("dentistId", ASCENDING), ("date", ASCENDING), ("status", ASCENDING)]
     )
     await database.appointments.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("date", ASCENDING)])
+    active_slot_filter = {
+        "slotActive": True,
+        "doctorId": {"$type": "objectId"},
+        "slotDateTime": {"$type": "date"},
+    }
+    await database.appointments.create_index(
+        [("doctorId", ASCENDING), ("slotDateTime", ASCENDING)],
+        unique=True,
+        partialFilterExpression=active_slot_filter,
+        name="uniq_active_doctor_slot_datetime",
+    )
+    await database.appointments.create_index(
+        [("doctorId", ASCENDING), ("slotMinuteKeys", ASCENDING)],
+        unique=True,
+        partialFilterExpression={
+            "slotActive": True,
+            "doctorId": {"$type": "objectId"},
+            "slotMinuteKeys": {"$type": "array"},
+        },
+        name="uniq_active_doctor_slot_minute",
+    )
 
     await database.treatments.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
     await database.xrays.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
+    await database.xrays.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("takenDate", ASCENDING)])
     await database.xray_files.create_index([("xrayId", ASCENDING)], unique=True)
     invoice_number_keys = [("clinicId", ASCENDING), ("invoiceNumber", ASCENDING)]
     invoice_number_filter = {"invoiceNumber": {"$type": "string"}}
@@ -249,6 +292,10 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
 
     await database.audit_logs.create_index([("clinicId", ASCENDING), ("timestamp", ASCENDING)])
     await database.audit_logs.create_index([("clinicId", ASCENDING), ("createdAt", ASCENDING)])
+    await database.audit_logs.create_index([("clinicId", ASCENDING), ("action", ASCENDING), ("timestamp", ASCENDING)])
+    await database.services.create_index([("clinicId", ASCENDING), ("isActive", ASCENDING), ("name", ASCENDING)])
+    await database.notifications.create_index([("clinicId", ASCENDING), ("userId", ASCENDING), ("createdAt", ASCENDING)])
+    await database.notifications.create_index([("clinicId", ASCENDING), ("userId", ASCENDING), ("read", ASCENDING)])
     await database.clinics.create_index([("slug", ASCENDING)], unique=True)
     await database.clerk_webhook_events.create_index([("eventId", ASCENDING)], unique=True)
     logger.info("Database indexes ensured successfully.")

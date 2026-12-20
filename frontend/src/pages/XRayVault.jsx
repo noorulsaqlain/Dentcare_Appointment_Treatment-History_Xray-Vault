@@ -5,6 +5,7 @@ import { toast } from 'react-hot-toast';
 import { Badge, DeleteConfirmModal, EmptyState, LoadingSpinner, Modal } from '../components/common';
 import { getApiErrorMessage, patientService, xrayService } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { firstValidationMessage, xrayMetadataSchema } from '../schemas/formSchemas';
 
 const TYPES = [
   ['all', 'All'], ['periapical', 'Periapical'], ['bitewing', 'Bitewing'], ['panoramic', 'Panoramic'], ['cephalometric', 'Cephalometric'], ['cbct', 'CBCT'], ['other', 'Other'],
@@ -28,6 +29,12 @@ export default function XRayVault({ patientPortal = false }) {
   const [error, setError] = useState('');
   const [type, setType] = useState('all');
   const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [page, setPage] = useState(1);
+  const [pagination, setPagination] = useState({ total: 0, totalPages: 0 });
+  const requestSequence = useRef(0);
   const [view, setView] = useState('grid');
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -49,18 +56,27 @@ export default function XRayVault({ patientPortal = false }) {
   const [deleting, setDeleting] = useState(false);
 
   const load = useCallback(async () => {
+    const sequence = ++requestSequence.current;
     setLoading(true); setError('');
     try {
       if (isPatient) {
         const patientRows = asList(await patientService.getAll({ page: 1, limit: 1 }));
+        if (sequence !== requestSequence.current) return;
         const ownPatient = patientRows[0] || null; setLinkedPatient(ownPatient);
-        if (!ownPatient) { setXrays([]); return; }
-        setXrays(asList(await xrayService.getByPatient(ownPatient._id || ownPatient.id)));
-      } else setXrays(asList(await xrayService.getAll({})));
-    } catch (err) { setError(getApiErrorMessage(err, 'X-Ray records could not be loaded.')); }
-    finally { setLoading(false); }
-  }, [isPatient]);
-  useEffect(() => { load(); }, [load]);
+        if (!ownPatient) { setXrays([]); setPagination({ total: 0, totalPages: 0 }); return; }
+      }
+      const response = await xrayService.getAll({ page, limit: 20, type: type === 'all' ? undefined : type, search: query || undefined, startDate: startDate || undefined, endDate: endDate || undefined });
+      if (sequence !== requestSequence.current) return;
+      setXrays(asList(response));
+      setPagination(response.pagination || { total: 0, totalPages: 0 });
+    } catch (err) { if (sequence === requestSequence.current) setError(getApiErrorMessage(err, 'X-Ray records could not be loaded.')); }
+    finally { if (sequence === requestSequence.current) setLoading(false); }
+  }, [isPatient, page, type, query, startDate, endDate]);
+  useEffect(() => { load(); return () => { requestSequence.current += 1; }; }, [load]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { setQuery(search.trim()); setPage(1); }, 350);
+    return () => window.clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
     if (isPatient) return undefined;
@@ -76,30 +92,40 @@ export default function XRayVault({ patientPortal = false }) {
   }, [file]);
 
   useEffect(() => {
-    let active = true; const createdUrls = [];
-    if (!xrays.length) { setUrls({}); return undefined; }
-    Promise.all(xrays.map(async (xray) => {
-      const id = xray._id || xray.id;
-      try { const blob = await xrayService.getFile(id); const objectUrl = URL.createObjectURL(blob); createdUrls.push(objectUrl); return [id, objectUrl]; }
-      catch { return [id, '']; }
-    })).then((entries) => { if (active) { setUrls(Object.fromEntries(entries)); setPreviewErrors(Object.fromEntries(entries.filter(([, url]) => !url).map(([id]) => [id, true]))); } });
-    return () => { active = false; createdUrls.forEach(URL.revokeObjectURL); };
+    let active = true;
+    const createdUrls = [];
+    const previews = xrays.filter((xray) => !isDicom(xray));
+    let nextIndex = 0;
+    setUrls({});
+    setPreviewErrors({});
+    const loadPreview = async () => {
+      while (active && nextIndex < previews.length) {
+        const xray = previews[nextIndex++];
+        const id = xray._id || xray.id;
+        try {
+          const blob = await xrayService.getFile(id);
+          const url = URL.createObjectURL(blob);
+          if (!active) { URL.revokeObjectURL(url); return; }
+          createdUrls.push(url);
+          setUrls((current) => ({ ...current, [id]: url }));
+        } catch {
+          if (active) setPreviewErrors((current) => ({ ...current, [id]: true }));
+        }
+      }
+    };
+    Promise.all(Array.from({ length: Math.min(4, previews.length) }, loadPreview));
+    return () => { active = false; createdUrls.forEach((url) => URL.revokeObjectURL(url)); };
   }, [xrays]);
 
-  const filteredXrays = useMemo(() => xrays.filter((xray) => {
-    const typeMatch = type === 'all' || String(xray.type || '').toLowerCase() === type;
-    const patientText = patientName(xray.patient);
-    const searchMatch = !search.trim() || `${patientText} ${xray.teethNumbers || ''} ${xray.type || ''} ${xray.findings || ''} ${xray.notes || ''}`.toLowerCase().includes(search.trim().toLowerCase());
-    return typeMatch && searchMatch;
-  }), [xrays, type, search]);
+  const filteredXrays = useMemo(() => xrays, [xrays]);
   const selectedXray = lightboxIndex >= 0 ? filteredXrays[lightboxIndex] : null;
 
   const handleFile = (nextFile) => {
     setFormError('');
     if (!nextFile) { setFile(null); return; }
-    const validTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/dicom', 'application/dicom'];
-    const validExtension = /\.(jpe?g|png|webp|dcm)$/i.test(nextFile.name);
-    if (!validTypes.includes(nextFile.type) && !validExtension) { setFile(null); setFormError('Choose a JPG, PNG, WEBP, or DICOM file.'); return; }
+    const extension = nextFile.name.split('.').pop()?.toLowerCase();
+    const allowedMimeByExtension = { jpg: ['image/jpeg'], jpeg: ['image/jpeg'], png: ['image/png'], webp: ['image/webp'], dcm: ['image/dicom', 'application/dicom', 'application/octet-stream'] };
+    if (!allowedMimeByExtension[extension] || !allowedMimeByExtension[extension].includes(nextFile.type)) { setFile(null); setFormError('Choose a JPG, PNG, WEBP, or DICOM file with a matching file type.'); return; }
     if (nextFile.size > MAX_FILE_SIZE) { setFile(null); setFormError('The file is larger than the 10 MB limit.'); return; }
     setFile(nextFile);
   };
@@ -108,8 +134,9 @@ export default function XRayVault({ patientPortal = false }) {
   const upload = async (event) => {
     event.preventDefault(); setFormError('');
     if (!file) { setFormError('Choose an X-Ray file to upload.'); return; }
-    if (!form.patientId) { setFormError('Select a patient.'); return; }
-    const body = new FormData(); body.append('file', file); body.append('patientId', form.patientId); body.append('type', form.type); body.append('takenDate', form.takenDate); body.append('teethNumbers', form.teethNumbers.trim()); body.append('notes', form.notes.trim()); body.append('findings', form.findings.trim());
+    const validation = xrayMetadataSchema.safeParse({ ...form, takenDate: form.takenDate || '', teethNumbers: form.teethNumbers.trim() || undefined, notes: form.notes.trim(), findings: form.findings.trim() });
+    if (!validation.success) { const message = firstValidationMessage(validation); setFormError(message); toast.error(message); return; }
+    const body = new FormData(); body.append('file', file); body.append('patientId', validation.data.patientId); body.append('type', validation.data.type); body.append('takenDate', validation.data.takenDate || ''); body.append('teethNumbers', validation.data.teethNumbers || ''); body.append('notes', validation.data.notes); body.append('findings', validation.data.findings);
     setUploading(true); setProgress(0);
     try { await xrayService.upload(body, setProgress); toast.success('X-Ray uploaded to the vault.'); setUploadOpen(false); resetUpload(); await load(); }
     catch (err) { const message = getApiErrorMessage(err, 'The X-Ray could not be uploaded.'); setFormError(message); toast.error(message); }
@@ -137,11 +164,21 @@ export default function XRayVault({ patientPortal = false }) {
   };
 
   return <div className="page-shell animate-fade-in">
-    <div className="page-header"><div><p className="eyebrow">{isPatient ? 'Patient portal' : 'Clinical imaging'}</p><h1 className="page-heading mt-2">{isPatient ? 'My X-Rays' : 'X-Ray Vault'}</h1><p className="page-subtitle">{isPatient ? 'Review imaging linked to your patient record.' : 'Securely store and review images alongside patient care.'}</p></div>{!isPatient && <button type="button" className="btn-primary" onClick={() => { resetUpload(); setUploadOpen(true); }}><ImagePlus size={17} />Upload X-Ray</button>}</div>
-    <div className="panel mb-5 space-y-4 p-4 sm:p-5"><div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between"><label className="relative block w-full md:max-w-sm"><Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><span className="sr-only">Search X-Rays by patient, tooth, type, or notes</span><input className="control pl-10" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isPatient ? 'Search by tooth or scan type' : 'Search by patient, tooth, or notes'} /></label><div className="inline-flex self-start rounded-xl border border-dental-border bg-dental-porcelain p-1" role="group" aria-label="X-Ray display"><button type="button" onClick={() => setView('grid')} aria-pressed={view === 'grid'} className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${view === 'grid' ? 'bg-white text-dental-deep shadow-sm' : 'text-dental-slate'}`}><Grid2X2 size={15} />Grid</button><button type="button" onClick={() => setView('list')} aria-pressed={view === 'list'} className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${view === 'list' ? 'bg-white text-dental-deep shadow-sm' : 'text-dental-slate'}`}><List size={15} />List</button></div></div><div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filter by X-Ray type">{TYPES.map(([value, label]) => <button type="button" key={value} aria-pressed={type === value} onClick={() => setType(value)} className={`min-h-10 shrink-0 rounded-full border px-3.5 text-xs font-semibold transition ${type === value ? 'border-dental-deep bg-dental-deep text-white' : 'border-dental-border bg-white text-dental-slate hover:border-dental-accent hover:text-dental-deep'}`}>{label}</button>)}</div></div>
+    <div className="page-header"><div><h1 className="page-heading">{isPatient ? 'My X-Rays' : 'X-Ray Vault'}</h1><p className="page-subtitle">{isPatient ? 'Review imaging linked to your patient record.' : 'Securely store and review images alongside patient care.'}</p></div>{!isPatient && <button type="button" className="btn-primary" onClick={() => { resetUpload(); setUploadOpen(true); }}><ImagePlus size={17} />Upload X-Ray</button>}</div>
+    <div className="panel mb-5 space-y-4 p-4 sm:p-5"><div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between"><label className="relative block w-full md:max-w-sm"><Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><span className="sr-only">Search X-Rays by patient, tooth, type, or notes</span><input className="control pl-10" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={isPatient ? 'Search by tooth or scan type' : 'Search by patient, tooth, or notes'} /></label><div className="inline-flex self-start rounded-xl border border-dental-border bg-dental-porcelain p-1" role="group" aria-label="X-Ray display"><button type="button" onClick={() => setView('grid')} aria-pressed={view === 'grid'} className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${view === 'grid' ? 'bg-white text-dental-deep shadow-sm' : 'text-dental-slate'}`}><Grid2X2 size={15} />Grid</button><button type="button" onClick={() => setView('list')} aria-pressed={view === 'list'} className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold ${view === 'list' ? 'bg-white text-dental-deep shadow-sm' : 'text-dental-slate'}`}><List size={15} />List</button></div></div><div className="flex gap-2 overflow-x-auto pb-1" role="group" aria-label="Filter by X-Ray type">{TYPES.map(([value, label]) => <button type="button" key={value} aria-pressed={type === value} onClick={() => { setType(value); setPage(1); }} className={`min-h-10 shrink-0 rounded-full border px-3.5 text-xs font-semibold transition ${type === value ? 'border-dental-deep bg-dental-deep text-white' : 'border-dental-border bg-white text-dental-slate hover:border-dental-accent hover:text-dental-deep'}`}>{label}</button>)}</div></div>
 
+    <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      <label><span className="field-label">Scan date from</span><input type="date" className="control" value={startDate} max={endDate || undefined} onChange={(event) => { setStartDate(event.target.value); setPage(1); }} /></label>
+      <label><span className="field-label">Scan date to</span><input type="date" className="control" value={endDate} min={startDate || undefined} onChange={(event) => { setEndDate(event.target.value); setPage(1); }} /></label>
+      {(startDate || endDate) && <button type="button" className="btn-secondary self-end" onClick={() => { setStartDate(''); setEndDate(''); setPage(1); }}>Clear dates</button>}
+    </div>
     {error ? <div className="panel flex flex-col items-center p-10 text-center"><p role="alert" className="text-sm text-rose-700">{error}</p><button className="btn-secondary mt-4" type="button" onClick={load}><RotateCcw size={16} />Retry</button></div> : loading ? <div className={`grid gap-4 ${view === 'grid' ? 'sm:grid-cols-2 xl:grid-cols-3' : 'grid-cols-1'}`}>{[1, 2, 3].map((item) => <div key={item} className="panel p-4"><div className="skeleton aspect-[4/3] w-full" /><div className="skeleton mt-4 h-4 w-1/2" /></div>)}</div> : filteredXrays.length ? view === 'grid' ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{filteredXrays.map((xray) => { const id = xray._id || xray.id; return <button key={id} type="button" onClick={() => openViewer(xray)} className="panel group overflow-hidden text-left transition hover:-translate-y-0.5 hover:shadow-md"><div className="relative flex aspect-[4/3] items-center justify-center overflow-hidden bg-dental-deep p-3">{isDicom(xray) ? <FileImage size={34} className="text-white/60" /> : urls[id] && !previewErrors[id] ? <img src={urls[id]} alt="" onError={() => setPreviewErrors((current) => ({ ...current, [id]: true }))} className="h-full w-full object-contain transition duration-200 group-hover:scale-[1.02]" /> : <div className="text-white/65"><FileImage size={30} /><span className="mt-2 block text-xs">Preview unavailable</span></div>}<span className="absolute right-3 top-3"><Badge status={xray.type || 'x-ray'} size="sm" /></span></div><div className="p-4"><div className="flex items-center justify-between gap-2"><p className="truncate text-sm font-semibold text-dental-deep">{isPatient ? patientName(linkedPatient) : patientName(xray.patient)}</p><span className="shrink-0 text-xs text-dental-slate">{dateLabel(xray.takenDate || xray.createdAt)}</span></div><p className="mt-2 truncate text-xs text-dental-slate">{xray.teethNumbers ? `Teeth ${xray.teethNumbers}` : xray.findings || xray.notes || 'No findings recorded'}</p></div></button>; })}</div> : <div className="panel divide-y divide-dental-border">{filteredXrays.map((xray) => <button key={xray._id || xray.id} type="button" onClick={() => openViewer(xray)} className="flex w-full items-center gap-4 px-4 py-4 text-left hover:bg-dental-porcelain sm:px-5"><span className="flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-dental-deep">{urls[xray._id || xray.id] && !isDicom(xray) ? <img src={urls[xray._id || xray.id]} alt="" className="h-full w-full object-cover" /> : <FileImage size={21} className="text-white/75" />}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-semibold text-dental-deep">{isPatient ? patientName(linkedPatient) : patientName(xray.patient)}</span><span className="mt-1 block truncate text-xs text-dental-slate">{xray.type || 'X-Ray'} · {dateLabel(xray.takenDate || xray.createdAt)}{xray.teethNumbers ? ` · Teeth ${xray.teethNumbers}` : ''}</span></span><Badge status={xray.type || 'X-Ray'} size="sm" /></button>)}</div> : <EmptyState icon={FileImage} title="No X-Rays found" description={isPatient ? 'Imaging linked to your patient record will appear here.' : 'Upload an image to add it to the secure vault.'} actionButton={!isPatient ? <button className="btn-primary" type="button" onClick={() => setUploadOpen(true)}><ImagePlus size={16} />Upload X-Ray</button> : null} />}
 
+    {!loading && !error && pagination.totalPages > 1 && <nav aria-label="X-Ray pages" className="mt-5 flex items-center justify-between gap-3">
+      <button type="button" className="btn-secondary" disabled={page <= 1} onClick={() => setPage((current) => current - 1)}><ArrowLeft size={16} />Previous</button>
+      <span className="text-sm text-dental-slate">Page {page} of {pagination.totalPages} · {pagination.total} scans</span>
+      <button type="button" className="btn-secondary" disabled={page >= pagination.totalPages} onClick={() => setPage((current) => current + 1)}>Next<ArrowRight size={16} /></button>
+    </nav>}
     <Modal isOpen={uploadOpen} onClose={() => !uploading && setUploadOpen(false)} title="Upload an X-Ray" size="lg"><form onSubmit={upload} className="space-y-5">
       <div role="button" tabIndex={0} aria-label="Choose an X-Ray file, or drop one here" onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); fileInputRef.current?.click(); } }} onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={onDrop} className={`flex min-h-44 cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-6 text-center transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-dental-accent/20 ${dragging ? 'border-dental-accent bg-dental-mint/70' : 'border-dental-border bg-dental-porcelain hover:border-dental-accent/60'}`} onClick={() => fileInputRef.current?.click()}>
         {filePreview ? <img src={filePreview} alt="Selected X-Ray preview" className="mb-3 max-h-48 max-w-full rounded-xl object-contain shadow-sm" /> : <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-dental-accent shadow-sm"><UploadCloud size={23} /></span>}

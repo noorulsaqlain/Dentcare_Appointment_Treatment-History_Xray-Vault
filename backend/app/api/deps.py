@@ -4,10 +4,13 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pymongo.asynchronous.database import AsyncDatabase
 from app.core.clerk import verify_clerk_token
+from app.core.staff_auth import STAFF_COOKIE_NAME, STAFF_ROLES, verify_staff_access_token
+from app.core.config import settings
 from app.database.connection import ensure_mongo_connection, get_database_if_available, record_mongo_failure
 from app.repositories import user_repo
 from app.services import auth_service
 from app.services.audit_service import log_audit_event
+from app.services.record_access import get_linked_patient
 from app.schemas.base import serialize_doc
 from pymongo.errors import PyMongoError
 import logging
@@ -38,13 +41,51 @@ async def get_current_user(
     If the user has authenticated with Clerk for the first time,
     automatically provisions their user profile in MongoDB with role='patient'.
     """
+    request_id = getattr(request.state, "request_id", "unknown")
+
+    # Staff use a server-signed HttpOnly cookie. Prefer it when present, even if
+    # the same browser also has a Clerk patient session.
+    staff_token = request.cookies.get(STAFF_COOKIE_NAME)
+    if staff_token:
+        if request.headers.get("x-dentcare-request") != "1":
+            raise HTTPException(status_code=403, detail="This request could not be verified")
+        origin = request.headers.get("origin")
+        allowed_origins = settings.CORS_ORIGINS if isinstance(settings.CORS_ORIGINS, list) else [settings.CORS_ORIGINS]
+        fetch_site = request.headers.get("sec-fetch-site")
+        # Browsers omit Origin on same-origin GET/HEAD requests. Require
+        # same-origin fetch metadata when Origin is absent, and validate any
+        # supplied Origin strictly for writes and cross-origin requests.
+        if (origin and origin not in allowed_origins) or (not origin and fetch_site != "same-origin"):
+            raise HTTPException(status_code=403, detail="This request could not be verified")
+        payload = verify_staff_access_token(staff_token)
+        if db is None:
+            db = await ensure_mongo_connection()
+        if db is None:
+            raise HTTPException(status_code=503, detail="DentCare data is temporarily unavailable. Please retry in a moment.")
+        staff_identity = await db.users_staff.find_one({"_id": ObjectId(payload["sub"])})
+        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        if (
+            not staff_identity
+            or not user
+            or staff_identity.get("role") != payload.get("role")
+            or user.get("role") != payload.get("role")
+            or payload.get("role") not in STAFF_ROLES
+        ):
+            raise HTTPException(status_code=401, detail="Your session is invalid or expired. Please sign in again.")
+        password_updated_at = staff_identity.get("passwordUpdatedAt")
+        if password_updated_at and float(payload.get("iat", 0)) < password_updated_at.timestamp():
+            raise HTTPException(status_code=401, detail="Your session ended after a password reset. Please sign in again.")
+        if not user.get("isActive", True) or user.get("status") in {"suspended", "deactivated"}:
+            raise HTTPException(status_code=403, detail="This DentCare account is inactive. Contact your clinic administrator.")
+        request.state.auth_type = "staff"
+        return serialize_doc(user)
+
     if not credentials or not credentials.credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Not authorized to access this route"
         )
 
-    request_id = getattr(request.state, "request_id", "unknown")
     token = credentials.credentials
     # 1. Verify token signature, expiration, issuer, and azp with Clerk JWKS
     try:
@@ -136,6 +177,14 @@ async def get_current_user(
     serialized = serialize_doc(user)
     # Ensure role is normalized
     serialized["role"] = normalize_role(serialized.get("role"))
+    if serialized["role"] in STAFF_ROLES:
+        raise HTTPException(status_code=403, detail="Staff accounts must use the DentCare staff sign-in form")
+    if serialized["role"] == "patient":
+        patient = await get_linked_patient(db, user)
+        if not patient:
+            patient = await auth_service.ensure_patient_record(db, user)
+        serialized["patientId"] = str(patient.get("_id")) if patient and patient.get("_id") else None
+    request.state.auth_type = "patient"
     return serialized
 
 

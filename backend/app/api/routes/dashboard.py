@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
+import asyncio
 from typing import Dict, Any
 from bson import ObjectId
 from fastapi import APIRouter, Depends, status
@@ -7,6 +8,7 @@ from app.database.connection import get_database
 from app.api.deps import require_roles
 from app.schemas.base import serialize_doc
 from app.services.record_access import clinic_scope, get_assigned_patient_ids, patient_scope, record_id_values
+from app.services.appointment_conflicts import _clinic_timezone
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -40,31 +42,41 @@ async def get_dashboard_stats(
     db: AsyncDatabase = Depends(get_database)
 ) -> Dict[str, Any]:
     """Aggregates real-time clinic statistics matching exact Express dashboard controller."""
-    today = datetime.now(timezone.utc)
+    today = datetime.now(_clinic_timezone())
     start_of_day = datetime(today.year, today.month, today.day)
-    end_of_day = start_of_day.replace(hour=23, minute=59, second=59)
+    end_of_day = start_of_day + timedelta(days=1)
+    start_of_week = start_of_day - timedelta(days=start_of_day.weekday())
+    start_of_month = start_of_day.replace(day=1)
+    next_month = (start_of_month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    month_range = {"$gte": start_of_month, "$lt": next_month}
 
     assigned_patient_references = None
     if current_user.get("role") == "dentist":
         assigned_patients = await get_assigned_patient_ids(db, current_user)
         assigned_patient_references = [reference for patient_id in assigned_patients for reference in record_id_values(patient_id)]
 
-    total_patients = await db.patients.count_documents(patient_scope(current_user))
-    
-    total_appointments_today = await db.appointments.count_documents(role_scoped_query(current_user, {
-        "date": {"$gte": start_of_day, "$lte": end_of_day}
-    }, ("dentist", "dentistId")))
-    
-    upcoming_appointments_count = await db.appointments.count_documents(role_scoped_query(current_user, {
-        "date": {"$gte": start_of_day},
-        "status": {"$in": ["scheduled", "confirmed"]}
-    }, ("dentist", "dentistId")))
-    
-    total_dentists = await db.users.count_documents(clinic_scope(current_user, {"role": "dentist", "isActive": True}))
-    total_treatments = await db.treatments.count_documents(role_scoped_query(current_user, {}, ("patient", "patientId"), assigned_patient_references))
-    completed_treatments = await db.treatments.count_documents(role_scoped_query(current_user, {"status": "completed"}, ("patient", "patientId"), assigned_patient_references))
-    active_treatments = await db.treatments.count_documents(role_scoped_query(current_user, {"status": {"$in": ["planned", "in-progress"]}}, ("patient", "patientId"), assigned_patient_references))
-    total_xrays = await db.xrays.count_documents(role_scoped_query(current_user, {}, ("patient", "patientId"), assigned_patient_references))
+    (
+        total_patients, total_appointments_today, upcoming_appointments_count, total_dentists,
+        total_treatments, completed_treatments, active_treatments, total_xrays,
+        appointments_this_week, appointments_this_month, month_no_shows, month_completed,
+    ) = await asyncio.gather(
+        db.patients.count_documents(patient_scope(current_user)),
+        db.appointments.count_documents(role_scoped_query(current_user, {
+            "date": {"$gte": start_of_day, "$lt": end_of_day}
+        }, ("dentist", "dentistId"))),
+        db.appointments.count_documents(role_scoped_query(current_user, {
+            "date": {"$gte": start_of_day}, "status": {"$in": ["scheduled", "confirmed"]}
+        }, ("dentist", "dentistId"))),
+        db.users.count_documents(clinic_scope(current_user, {"role": "dentist", "isActive": True})),
+        db.treatments.count_documents(role_scoped_query(current_user, {}, ("patient", "patientId"), assigned_patient_references)),
+        db.treatments.count_documents(role_scoped_query(current_user, {"status": "completed"}, ("patient", "patientId"), assigned_patient_references)),
+        db.treatments.count_documents(role_scoped_query(current_user, {"status": {"$in": ["planned", "in-progress"]}}, ("patient", "patientId"), assigned_patient_references)),
+        db.xrays.count_documents(role_scoped_query(current_user, {}, ("patient", "patientId"), assigned_patient_references)),
+        db.appointments.count_documents(role_scoped_query(current_user, {"date": {"$gte": start_of_week, "$lt": start_of_week + timedelta(days=7)}}, ("dentist", "dentistId"))),
+        db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range}, ("dentist", "dentistId"))),
+        db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range, "status": "no-show"}, ("dentist", "dentistId"))),
+        db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range, "status": "completed"}, ("dentist", "dentistId"))),
+    )
     month_key = today.strftime("%Y-%m")
     revenue_pipeline = [
         {"$match": clinic_scope(current_user)},
@@ -73,13 +85,17 @@ async def get_dashboard_stats(
         {"$match": {"month": month_key}},
         {"$group": {"_id": None, "total": {"$sum": "$amount"}}},
     ]
-    revenue_rows = await db.invoices.aggregate(revenue_pipeline).to_list(length=1) if current_user.get("role") in {"administrator", "receptionist"} else []
+    revenue_cursor = await db.invoices.aggregate(revenue_pipeline) if current_user.get("role") in {"administrator", "receptionist"} else None
+    revenue_rows = await revenue_cursor.to_list(length=1) if revenue_cursor is not None else []
 
     return {
         "success": True,
         "data": {
             "totalPatients": total_patients,
             "totalAppointmentsToday": total_appointments_today,
+            "appointmentsThisWeek": appointments_this_week,
+            "appointmentsThisMonth": appointments_this_month,
+            "monthlyNoShowRate": round(100 * month_no_shows / (month_no_shows + month_completed), 1) if month_no_shows + month_completed else None,
             "upcomingAppointmentsCount": upcoming_appointments_count,
             "totalDentists": total_dentists,
             "totalTreatments": total_treatments,
@@ -148,7 +164,7 @@ async def get_treatment_trends(
         },
         {"$sort": {"_id.year": 1, "_id.month": 1}}
     ]
-    cursor = db.treatments.aggregate(pipeline)
+    cursor = await db.treatments.aggregate(pipeline)
     trends = await cursor.to_list(length=24)
     return {"success": True, "data": trends}
 
@@ -163,7 +179,7 @@ async def get_appointments_by_status(
         {"$match": role_scoped_query(current_user, {}, ("dentist", "dentistId"))},
         {"$group": {"_id": "$status", "count": {"$sum": 1}}}
     ]
-    cursor = db.appointments.aggregate(pipeline)
+    cursor = await db.appointments.aggregate(pipeline)
     status_counts = await cursor.to_list(length=20)
     return {"success": True, "data": status_counts}
 
@@ -174,7 +190,7 @@ async def get_revenue_trends(
     db: AsyncDatabase = Depends(get_database)
 ) -> Dict[str, Any]:
     """Returns recorded invoice payments for the current and previous five months."""
-    current = datetime.now(timezone.utc)
+    current = datetime.now(_clinic_timezone())
     month_keys = []
     year, month = current.year, current.month
     for _ in range(6):
@@ -192,6 +208,7 @@ async def get_revenue_trends(
         {"$match": {"month": {"$in": month_keys}}},
         {"$group": {"_id": "$month", "revenue": {"$sum": "$amount"}}},
     ]
-    rows = await db.invoices.aggregate(pipeline).to_list(length=6)
+    cursor = await db.invoices.aggregate(pipeline)
+    rows = await cursor.to_list(length=6)
     totals = {row["_id"]: row["revenue"] for row in rows}
     return {"success": True, "data": [{"month": key, "revenue": round(float(totals.get(key, 0)), 2)} for key in month_keys]}

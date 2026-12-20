@@ -9,6 +9,7 @@ from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
 from app.services.record_access import clinic_scope, get_linked_patient, is_same_record_id
 from app.services.sequence_service import next_daily_identifier
+from app.services.reference_lookup import reference_ids, load_reference_map
 
 
 async def generate_invoice_number(db: AsyncDatabase, clinic_id: str) -> str:
@@ -35,11 +36,15 @@ async def get_invoices(
         if patient_doc:
             filters.append({"patientId": patient_doc["_id"]})
         else:
-            return {"success": True, "count": 0, "total": 0, "data": []}
-    elif patient_id and ObjectId.is_valid(patient_id):
+            return {"success": True, "count": 0, "total": 0, "page": page, "limit": limit, "pagination": {"page": page, "limit": limit, "total": 0, "totalPages": 0}, "data": []}
+    elif patient_id:
+        if not ObjectId.is_valid(patient_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
         filters.append({"patientId": ObjectId(patient_id)})
 
     if status_filter:
+        if status_filter not in {"pending", "partial", "paid", "overdue"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid invoice status filter")
         if status_filter == "overdue":
             filters.append({"balance": {"$gt": 0}})
             filters.append({"dueDate": {"$lt": datetime.now(timezone.utc).strftime("%Y-%m-%d")}})
@@ -56,6 +61,10 @@ async def get_invoices(
         cursor = cursor.skip(skip).limit(limit)
 
     raw_list = await cursor.to_list(length=limit if limit > 0 else None)
+    patients = await load_reference_map(
+        db.patients, reference_ids(raw_list, "patientId"), clinic_scope(user),
+        {"name": 1, "firstName": 1, "lastName": 1, "patientNumber": 1, "phone": 1, "email": 1},
+    )
     results = []
     for inv in raw_list:
         doc = serialize_doc(inv)
@@ -64,7 +73,7 @@ async def get_invoices(
         # Populate patient summary
         pat_id = inv.get("patientId")
         if pat_id and isinstance(pat_id, ObjectId):
-            pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}), {"name": 1, "firstName": 1, "lastName": 1, "patientNumber": 1, "phone": 1, "email": 1})
+            pat = patients.get(pat_id)
             if pat:
                 doc["patient"] = serialize_doc(pat)
         results.append(doc)
@@ -75,6 +84,7 @@ async def get_invoices(
         "total": total,
         "page": page,
         "limit": limit,
+        "pagination": {"page": page, "limit": limit, "total": total, "totalPages": (total + limit - 1) // limit},
         "data": results
     }
 

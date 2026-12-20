@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { appointmentService, getApiErrorMessage, patientService } from '../services/api';
 import { DataTable, DeleteConfirmModal, Modal } from '../components/common';
+import { firstValidationMessage, patientSchema } from '../schemas/formSchemas';
 
 const unwrapList = (response) => response?.data?.data ?? response?.data ?? [];
 const emptyForm = () => ({ firstName: '', lastName: '', phone: '', email: '', dateOfBirth: '', gender: 'female', bloodGroup: '', allergies: '', medicalHistory: '', assignedDentist: '', street: '', city: '', state: '', zipCode: '', emergencyName: '', emergencyPhone: '', emergencyRelation: '' });
@@ -80,8 +81,6 @@ export default function Patients() {
 
   const savePatient = async (event) => {
     event.preventDefault(); setFormError('');
-    if (!form.phone.trim()) { setFormError('Phone number is required.'); return; }
-    setSaving(true);
     const allergies = form.allergies.split(',').map((item) => item.trim()).filter(Boolean);
     const payload = {
       name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(), phone: form.phone.trim(), email: form.email.trim() || null,
@@ -91,9 +90,12 @@ export default function Patients() {
     };
     if (!selectedPatient || canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: [], chronicConditions: [] };
     if (canAssignDentist) payload.assignedDentist = form.assignedDentist || null;
+    const validation = patientSchema.safeParse(payload);
+    if (!validation.success) { setFormError(firstValidationMessage(validation)); return; }
+    setSaving(true);
     try {
-      if (selectedPatient) await patientService.update(selectedPatient._id || selectedPatient.id, payload);
-      else await patientService.create(payload);
+      if (selectedPatient) await patientService.update(selectedPatient._id || selectedPatient.id, validation.data);
+      else await patientService.create(validation.data);
       toast.success(selectedPatient ? 'Patient record updated.' : 'Patient added.'); setIsModalOpen(false); setSelectedPatient(null); await loadPatients();
     } catch (err) { const message = getApiErrorMessage(err, 'Patient record could not be saved.'); setFormError(message); toast.error(message); }
     finally { setSaving(false); }
@@ -119,7 +121,7 @@ export default function Patients() {
   ];
 
   return <div className="page-shell animate-fade-in">
-    <div className="page-header"><div><p className="eyebrow">Clinical records</p><h1 className="page-heading mt-2">Patients</h1><p className="page-subtitle">Search and manage patient demographics and care records.</p></div><button type="button" className="btn-primary" onClick={() => openForm()}><Plus size={17} />Add patient</button></div>
+    <div className="page-header"><div><h1 className="page-heading">Patients</h1><p className="page-subtitle">Search and manage patient demographics and care records.</p></div><button type="button" className="btn-primary" onClick={() => openForm()}><Plus size={17} />Add patient</button></div>
     <section className="panel mb-5 grid gap-3 p-4 sm:grid-cols-[1fr_200px] sm:p-5"><label className="relative block"><Search size={17} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-dental-slate" /><span className="sr-only">Search name, phone, email, or patient number</span><input type="search" className="control pl-10" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder="Search name, phone, email, or patient number" /></label><label><span className="sr-only">Filter by patient status</span><select className="control" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option><option value="archived">Archived</option></select></label></section>
     <DataTable columns={columns} data={patients} loading={loading} error={error} onRetry={loadPatients} searchable={false} onRowClick={(row) => navigate(`/patients/${row._id || row.id}`)} currentPage={page} totalPages={totalPages} total={total} pageSize={10} onPageChange={setPage} emptyMessage="No patients match this search. Add a patient record to get started." />
 

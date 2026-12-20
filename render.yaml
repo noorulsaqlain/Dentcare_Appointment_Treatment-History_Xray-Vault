@@ -13,6 +13,10 @@ services:
         sync: false
       - key: DATABASE_NAME
         value: dentcare
+      - key: CLINIC_TIMEZONE
+        value: Asia/Karachi
+      - key: MAX_UPLOAD_SIZE_BYTES
+        value: "15728640"
       - key: APP_ENV
         value: production
       - key: XRAY_STORAGE_BACKEND
@@ -21,10 +25,48 @@ services:
         sync: false
       - key: CLERK_AUTHORIZED_PARTIES
         sync: false
+      - key: CLERK_ISSUER
+        sync: false
+      - key: CLERK_JWKS_URL
+        sync: false
       - key: CLERK_SECRET_KEY
         sync: false
       - key: CLERK_WEBHOOK_SECRET
         sync: false
+      - key: STAFF_JWT_SECRET
+        sync: false
+      - key: STAFF_ADMIN_EMAIL
+        sync: false
+      - key: STAFF_ADMIN_NAME
+        sync: false
+      - key: STAFF_ADMIN_PASSWORD
+        sync: false
+      - key: STAFF_RECEPTION_EMAIL
+        sync: false
+      - key: STAFF_RECEPTION_NAME
+        sync: false
+      - key: STAFF_RECEPTION_PASSWORD
+        sync: false
+      - key: STAFF_DOCTOR_EMAIL
+        sync: false
+      - key: STAFF_DOCTOR_NAME
+        sync: false
+      - key: STAFF_DOCTOR_PASSWORD
+        sync: false
+      - key: STAFF_DOCTOR_DEGREE
+        value: BDS
+      - key: STAFF_DOCTOR_SPECIALIZATION
+        value: FCPS (Orthodontics)
+      - key: STAFF_DOCTOR_EXPERIENCE_YEARS
+        value: "12"
+      - key: STAFF_DOCTOR_CONSULTATION_FEE_PKR
+        value: "3000"
+      - key: STAFF_DOCTOR_WEEKLY_TIMINGS
+        value: Monday-Saturday, 10:00-18:00
+      - key: STAFF_DOCTOR_BIO
+        value: Dr. Ayesha Khan provides orthodontic care focused on comfortable, clear treatment plans.
+      - key: STAFF_DOCTOR_PHOTO
+        value: /images/login-doctor.webp
       - key: GEMINI_API_KEY
         sync: false
 

@@ -6,7 +6,7 @@ from bson import ObjectId
 
 from app.database.connection import get_database, get_database_if_available
 from app.main import app
-from tests.conftest import create_test_clerk_token
+from tests.conftest import create_staff_test_headers, create_test_clerk_token
 from app.core.config import settings
 
 
@@ -16,11 +16,18 @@ ROLE_SUBJECTS = {
     "receptionist": "user_reception_123",
     "patient": "user_patient_123",
 }
+ROLE_USER_IDS = {
+    "administrator": "60d5ec49f1b2c82e88a11111",
+    "dentist": "60d5ec49f1b2c82e88a22222",
+    "receptionist": "60d5ec49f1b2c82e88a33333",
+}
 
 
 def auth(role):
-    token = create_test_clerk_token(sub=ROLE_SUBJECTS[role])
-    return {"Authorization": f"Bearer {token}"}
+    if role == "patient":
+        token = create_test_clerk_token(sub=ROLE_SUBJECTS[role])
+        return {"Authorization": f"Bearer {token}"}
+    return create_staff_test_headers(ROLE_USER_IDS[role], role)
 
 
 @pytest.mark.asyncio
@@ -29,9 +36,13 @@ def auth(role):
     [
         ("/api/admin/users", {"administrator"}),
         ("/api/admin/audit-log", {"administrator"}),
-        ("/api/xrays", {"administrator", "dentist"}),
+        ("/api/xrays", {"administrator", "dentist", "patient"}),
         ("/api/treatments", {"administrator", "dentist"}),
         ("/api/dashboard/stats", {"administrator", "dentist", "receptionist"}),
+        ("/api/dashboard/treatment-trends", {"administrator", "dentist", "receptionist"}),
+        ("/api/dashboard/appointments-by-status", {"administrator", "dentist", "receptionist"}),
+        ("/api/dashboard/revenue-trends", {"administrator", "receptionist"}),
+        ("/api/admin/user-stats", {"administrator"}),
     ],
 )
 async def test_core_endpoint_role_matrix(async_client, path, allowed_roles):
@@ -273,7 +284,7 @@ async def test_clinic_a_cannot_read_or_change_clinic_b_records(async_client, moc
     denied_change = await async_client.put(
         f"/api/admin/users/{user_id}/role", json={"role": "receptionist"}, headers=headers
     )
-    assert denied_change.status_code == 404
+    assert denied_change.status_code == 410
 
 
 @pytest.mark.asyncio
@@ -423,6 +434,35 @@ async def test_xray_upload_and_stream_use_mongodb_storage(async_client, mock_db,
     assert streamed.content == image_bytes
     assert streamed.headers["content-type"] == "image/jpeg"
 
+    signed_url = await async_client.post(f"/api/xrays/{xray['_id']}/access-url", headers=auth("dentist"))
+    assert signed_url.status_code == 200, signed_url.text
+    signed_data = signed_url.json()
+    assert signed_data["expiresIn"] == 300
+    signed_stream = await async_client.get(signed_data["url"])
+    assert signed_stream.status_code == 200
+    assert signed_stream.content == image_bytes
+    tampered_url = signed_data["url"].replace("token=", "token=x")
+    assert (await async_client.get(tampered_url)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_patient_xray_list_uses_clerk_user_mapping(async_client, mock_db):
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    own_patient_id = ObjectId()
+    other_patient_id = ObjectId()
+    await mock_db.patients.insert_one({"_id": own_patient_id, "clinicId": clinic_id, "clerkUserId": "user_patient_123", "name": "Own Patient"})
+    await mock_db.patients.insert_one({"_id": other_patient_id, "clinicId": clinic_id, "clerkUserId": "another_clerk_user", "name": "Other Patient"})
+    await mock_db.xrays.insert_one({"clinicId": clinic_id, "patientId": own_patient_id, "takenDate": "2026-12-01"})
+    await mock_db.xrays.insert_one({"clinicId": clinic_id, "patientId": other_patient_id, "takenDate": "2026-12-02"})
+
+    own = await async_client.get("/api/xrays", headers=auth("patient"))
+    assert own.status_code == 200
+    assert own.json()["count"] == 1
+    assert own.json()["data"][0]["patientId"] == str(own_patient_id)
+
+    foreign = await async_client.get(f"/api/xrays?patient={other_patient_id}", headers=auth("patient"))
+    assert foreign.status_code == 404
+
 
 @pytest.mark.asyncio
 async def test_invoice_writes_are_not_available_to_dentists(async_client):
@@ -519,6 +559,13 @@ async def test_mongo_indexes_use_async_list_indexes_and_initialize_default_clini
         index.get("key") == {"clinicId": 1, "patientNumber": 1} and index.get("unique")
         for index in mock_db.patients.indexes
     )
+    assert any(index.get("key") == {"clerkUserId": 1} and index.get("unique") for index in mock_db.patients.indexes)
+    assert any(
+        index.get("key") == {"doctorId": 1, "slotDateTime": 1} and index.get("unique")
+        for index in mock_db.appointments.indexes
+    )
+    assert mock_db.services.indexes
+    assert mock_db.notifications.indexes
     assert any(index.get("key") == {"eventId": 1} and index.get("unique") for index in mock_db.clerk_webhook_events.indexes)
 
 

@@ -34,10 +34,12 @@ async def list_treatments(
 @router.get("/patient/{patient_id}", status_code=status.HTTP_200_OK)
 async def get_patient_treatments(
     patient_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     current_user: dict = Depends(require_roles("administrator", "dentist", "patient")),
     db: AsyncDatabase = Depends(get_database)
 ):
-    return await treatment_service.get_patient_treatments(db, patient_id, current_user)
+    return await treatment_service.get_patient_treatments(db, patient_id, current_user, page=page, limit=limit)
 
 
 @router.get("/{treatment_id}", status_code=status.HTTP_200_OK)

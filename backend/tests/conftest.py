@@ -1,6 +1,7 @@
 import sys
 import copy
 import re
+import secrets
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime, timezone, timedelta
@@ -87,6 +88,24 @@ def create_test_clerk_token(
         "clinicId": clinic_id
     }
     return jwt.encode(payload, private_key_pem, algorithm="RS256")
+
+
+def create_staff_test_headers(user_id: str, role: str) -> dict[str, str]:
+    from app.core.staff_auth import STAFF_COOKIE_NAME
+
+    now = datetime.now(timezone.utc)
+    token = jwt.encode({
+        "sub": user_id,
+        "role": role,
+        "typ": "staff",
+        "iat": now,
+        "exp": now + timedelta(hours=1),
+    }, settings.STAFF_JWT_SECRET, algorithm="HS256")
+    return {
+        "Cookie": f"{STAFF_COOKIE_NAME}={token}",
+        "Origin": "http://localhost:5173",
+        "X-DentCare-Request": "1",
+    }
 
 
 class MockCursor:
@@ -230,6 +249,9 @@ class MockCollection:
                 if "$inc" in update:
                     for sk, sv in update["$inc"].items():
                         d[sk] = d.get(sk, 0) + sv
+                if "$unset" in update:
+                    for sk in update["$unset"]:
+                        d.pop(sk, None)
                 if "$push" in update:
                     for sk, sv in update["$push"].items():
                         d.setdefault(sk, []).append(copy.deepcopy(sv))
@@ -262,6 +284,9 @@ class MockCollection:
                 if "$inc" in update:
                     for sk, sv in update["$inc"].items():
                         d[sk] = d.get(sk, 0) + sv
+                if "$unset" in update:
+                    for sk in update["$unset"]:
+                        d.pop(sk, None)
                 res = MagicMock()
                 res.modified_count = 1
                 return res
@@ -293,7 +318,7 @@ class MockCollection:
             return len(self.docs)
         return sum(1 for d in self.docs if self._matches(d, query))
 
-    def aggregate(self, pipeline):
+    async def aggregate(self, pipeline):
         counts = {}
         for d in self.docs:
             role = d.get("role", "patient")
@@ -304,6 +329,7 @@ class MockCollection:
 class MockDatabase:
     def __init__(self):
         self.users = MockCollection()
+        self.users_staff = MockCollection()
         self.patients = MockCollection()
         self.appointments = MockCollection()
         self.treatments = MockCollection()
@@ -314,6 +340,8 @@ class MockDatabase:
         self.xray_files = MockCollection()
         self.invoices = MockCollection()
         self.sequences = MockCollection()
+        self.services = MockCollection()
+        self.notifications = MockCollection()
 
     async def command(self, name):
         assert name == "ping"
@@ -336,6 +364,16 @@ def mock_clerk_jwks(monkeypatch):
     }))
     monkeypatch.setattr(auth_service_module, "update_clerk_public_metadata", AsyncMock())
     monkeypatch.setattr(admin_route_module, "update_clerk_public_metadata", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def isolated_staff_signing_secret(monkeypatch):
+    from app.core.staff_auth import reset_login_attempts
+
+    monkeypatch.setattr(settings, "STAFF_JWT_SECRET", secrets.token_urlsafe(48))
+    reset_login_attempts()
+    yield
+    reset_login_attempts()
 
 
 @pytest_asyncio.fixture
@@ -390,6 +428,13 @@ async def mock_db():
         "createdAt": now,
         "updatedAt": now
     })
+
+    for role, user_id, email in [
+        ("administrator", admin_id, "admin@dentcare.com"),
+        ("dentist", dentist_id, "dentist@dentcare.com"),
+        ("receptionist", receptionist_id, "reception@dentcare.com"),
+    ]:
+        await db.users_staff.insert_one({"_id": user_id, "email": email, "role": role, "isActive": True})
 
     # 4. Patient
     patient_id = ObjectId("60d5ec49f1b2c82e88a44444")

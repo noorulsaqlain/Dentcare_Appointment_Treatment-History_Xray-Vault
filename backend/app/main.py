@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from app.core.config import settings
 from app.database import connection as database_connection
@@ -16,6 +18,8 @@ from app.middleware.errors import (
     generic_exception_handler,
 )
 from app.middleware.security import SecurityHeadersMiddleware, RequestIdMiddleware
+from app.middleware.security import RequestSizeLimitMiddleware
+from app.core.rate_limits import limiter
 from app.api.routes import (
     auth,
     patients,
@@ -28,6 +32,9 @@ from app.api.routes import (
     invoices,
     audit,
     webhooks,
+    notifications,
+    admin_management,
+    clinic_services,
 )
 
 # Configure logging
@@ -62,10 +69,13 @@ async def lifespan(app: FastAPI):
 
 async def _retry_mongo_connection() -> None:
     """Re-attempt Atlas connectivity in the background after a startup outage."""
-    while not database_connection.database_ready:
+    while True:
+        if database_connection.database_ready:
+            await asyncio.sleep(5)
+            continue
         await asyncio.sleep(max(1.0, database_connection.seconds_until_mongo_retry()))
         if database_connection.database_ready:
-            return
+            continue
         await database_connection.ensure_mongo_connection()
 
 
@@ -80,9 +90,12 @@ app = FastAPI(
 # Register Exception Handlers for Strict Express Contract Parity
 app.add_exception_handler(RequestValidationError, validation_exception_handler)
 app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 app.add_exception_handler(Exception, generic_exception_handler)
+app.state.limiter = limiter
 
 # Custom Middlewares
+app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(RequestIdMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
 
@@ -92,8 +105,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-DentCare-Request", "X-DentCare-Selected-Role", "X-Request-ID"],
 )
 
 # API Routers under /api
@@ -108,6 +121,9 @@ app.include_router(xrays.router, prefix=settings.API_V1_PREFIX)
 app.include_router(invoices.router, prefix=settings.API_V1_PREFIX)
 app.include_router(audit.router, prefix=settings.API_V1_PREFIX)
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX)
+app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
+app.include_router(admin_management.router, prefix=settings.API_V1_PREFIX)
+app.include_router(clinic_services.router, prefix=settings.API_V1_PREFIX)
 
 
 @app.get("/", status_code=status.HTTP_200_OK, tags=["Health"])

@@ -6,6 +6,7 @@ import { toast } from 'react-hot-toast';
 import { Badge, DataTable, DeleteConfirmModal, EmptyState, LoadingSpinner, Modal } from '../components/common';
 import { getApiErrorMessage, invoiceService, patientService, xrayService } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { firstValidationMessage, patientSchema } from '../schemas/formSchemas';
 
 const unwrap = (response) => response?.data?.data ?? response?.data ?? response;
 const asList = (response) => { const value = unwrap(response); return Array.isArray(value) ? value : []; };
@@ -76,12 +77,15 @@ export default function PatientDetail() {
   }, [patient]);
 
   const updatePatient = async (event) => {
-    event.preventDefault(); setFormError(''); setSaving(true);
+    event.preventDefault(); setFormError('');
     const allergies = form.allergies.split(',').map((value) => value.trim()).filter(Boolean);
+    const payload = { name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(), phone: form.phone.trim(), email: form.email.trim() || null, dateOfBirth: form.dateOfBirth, gender: form.gender, address: { street: form.street.trim(), city: form.city.trim(), state: form.state.trim(), zipCode: form.zipCode.trim() }, emergencyContact: { name: form.emergencyName.trim(), phone: form.emergencyPhone.trim(), relationship: form.emergencyRelation.trim() } };
+    if (canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: [], chronicConditions: [] };
+    const validation = patientSchema.safeParse(payload);
+    if (!validation.success) { const message = firstValidationMessage(validation); setFormError(message); toast.error(message); return; }
+    setSaving(true);
     try {
-      const payload = { name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(), phone: form.phone, email: form.email || null, dateOfBirth: form.dateOfBirth, gender: form.gender, address: { street: form.street, city: form.city, state: form.state, zipCode: form.zipCode }, emergencyContact: { name: form.emergencyName, phone: form.emergencyPhone, relationship: form.emergencyRelation } };
-      if (canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory, medications: [], chronicConditions: [] };
-      await patientService.update(id, payload);
+      await patientService.update(id, validation.data);
       toast.success('Patient record updated.'); setEditOpen(false); await load();
     } catch (err) { const message = getApiErrorMessage(err, 'Patient details could not be updated.'); setFormError(message); toast.error(message); }
     finally { setSaving(false); }

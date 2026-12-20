@@ -1,5 +1,5 @@
 from typing import Optional, Dict, Any
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field, SecretStr
 from app.schemas.user import UserResponseData
 
 
@@ -19,4 +19,9 @@ class UserSyncResponse(BaseModel):
     success: bool = True
     message: str
     user: UserResponseData
+
+
+class StaffLoginRequest(BaseModel):
+    email: EmailStr
+    password: SecretStr = Field(..., min_length=1, max_length=1024)
 

@@ -192,10 +192,25 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
     if ObjectId.is_valid(str(clinic_id)):
         clinic_values.append(ObjectId(str(clinic_id)))
     clinic_filter = {"clinicId": {"$in": clinic_values}}
+    clerk_user_id = str(user.get("clerkId") or "").strip()
+    if clerk_user_id:
+        linked_by_clerk_id = await db.patients.find_one({**clinic_filter, "clerkUserId": clerk_user_id})
+        if linked_by_clerk_id:
+            await _store_patient_link(db, user_id, linked_by_clerk_id)
+            return linked_by_clerk_id
     linked = await db.patients.find_one({**clinic_filter, "userId": user_id})
     if not linked:
         linked = await db.patients.find_one({**clinic_filter, "userId": str(user_id)})
     if linked:
+        existing_clerk_id = str(linked.get("clerkUserId") or "").strip()
+        if clerk_user_id and existing_clerk_id and existing_clerk_id != clerk_user_id:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient record is linked to another sign-in identity")
+        if clerk_user_id and existing_clerk_id != clerk_user_id:
+            await db.patients.update_one(
+                {"_id": linked["_id"], "$or": [{"clerkUserId": {"$exists": False}}, {"clerkUserId": None}, {"clerkUserId": ""}]},
+                {"$set": {"clerkUserId": clerk_user_id, "updatedAt": datetime.now(timezone.utc)}},
+            )
+            linked["clerkUserId"] = clerk_user_id
         await _store_patient_link(db, user_id, linked)
         return linked
 
@@ -204,12 +219,21 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
         match = await db.patients.find_one({
             **clinic_filter,
             "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},
-            "$or": [{"userId": {"$exists": False}}, {"userId": None}, {"userId": str(user_id)}, {"userId": user_id}],
+            "$and": [
+                {"$or": [{"userId": {"$exists": False}}, {"userId": None}, {"userId": str(user_id)}, {"userId": user_id}]},
+                {"$or": [{"clerkUserId": {"$exists": False}}, {"clerkUserId": None}, {"clerkUserId": ""}, {"clerkUserId": clerk_user_id}]},
+            ],
         })
         if match:
             attached = await db.patients.find_one_and_update(
-                {"_id": match["_id"], "$or": [{"userId": {"$exists": False}}, {"userId": None}, {"userId": str(user_id)}, {"userId": user_id}]},
-                {"$set": {"userId": user_id, "updatedAt": datetime.now(timezone.utc)}},
+                {
+                    "_id": match["_id"],
+                    "$and": [
+                        {"$or": [{"userId": {"$exists": False}}, {"userId": None}, {"userId": str(user_id)}, {"userId": user_id}]},
+                        {"$or": [{"clerkUserId": {"$exists": False}}, {"clerkUserId": None}, {"clerkUserId": ""}, {"clerkUserId": clerk_user_id}]},
+                    ],
+                },
+                {"$set": {"userId": user_id, **({"clerkUserId": clerk_user_id} if clerk_user_id else {}), "updatedAt": datetime.now(timezone.utc)}},
                 return_document=ReturnDocument.AFTER,
             )
             if attached:
@@ -222,6 +246,7 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
     patient_number = await generate_patient_id(db, str(clinic_id))
     patient = {
         "userId": user_id,
+        **({"clerkUserId": clerk_user_id} if clerk_user_id else {}),
         "clinicId": clinic_id,
         "patientNumber": patient_number,
         "patientId": patient_number,
@@ -237,6 +262,8 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
         "emergencyContact": {},
         "medicalHistory": "",
         "allergies": [],
+        "medications": [],
+        "chronicConditions": [],
         "bloodGroup": "",
         "status": "active",
         "createdAt": now,

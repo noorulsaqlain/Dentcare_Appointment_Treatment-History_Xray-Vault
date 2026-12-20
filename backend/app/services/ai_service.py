@@ -6,53 +6,31 @@ from app.schemas.ai import SymptomAnalysisRequest, TreatmentSuggestionRequest
 
 logger = logging.getLogger("dentcare.ai.service")
 
-DISCLAIMER_TEXT = "This analysis is AI-assisted and provided for clinical decision support only. It does not replace professional dental examination, diagnosis, or clinical judgment."
+DISCLAIMER_TEXT = "AI decision support only; not a diagnosis or prescription. A licensed dentist or pharmacist must review any medicine advice. Do not start antibiotics or change prescription medicines without a clinician's instructions. Seek urgent care for facial/neck swelling, fever, or trouble breathing or swallowing."
 
 
 def get_fallback_symptom_analysis(symptoms: str) -> Dict[str, Any]:
-    """Provides medically grounded dental differential diagnosis fallback matching Express."""
+    """Give safe triage guidance without pretending to diagnose offline."""
     sym_lower = symptoms.lower()
-    matched_category = "checkup"
-    urgency = "low"
-
-    if any(k in sym_lower for k in ["pain", "night", "throbbing", "cold", "hot"]):
-        matched_category = "root-canal"
-        urgency = "high"
-    elif any(k in sym_lower for k in ["hole", "caries", "cavity", "food stuck"]):
-        matched_category = "cavity"
-        urgency = "moderate"
-    elif any(k in sym_lower for k in ["wisdom", "swelling", "loose", "broken", "severe", "fever", "abscess"]):
-        matched_category = "extraction"
-        urgency = "high"
-
-    if matched_category == "root-canal":
-        conditions = ["Acute Irreversible Pulpitis", "Apical Periodontitis", "Pulp Necrosis"]
-        actions = ["Vitality testing (cold/electric test)", "Periapical X-Ray", "Consider endodontic therapy"]
-        meds = [{"name": "Ibuprofen 400mg", "dosage": "Every 8 hours as needed", "duration": "3 days"}]
-    elif matched_category == "cavity":
-        conditions = ["Dental Caries (Dentin involved)", "Reversible Pulpitis", "Enamel Demineralization"]
-        actions = ["Visual & tactile examination", "Bitewing radiograph", "Composite resin restoration"]
-        meds = [{"name": "Fluoride mouthrinse 0.05%", "dosage": "Once daily before sleep", "duration": "30 days"}]
-    elif matched_category == "extraction":
-        conditions = ["Severe Coronal Destruction", "Impacted Third Molar", "Localized Abscess"]
-        actions = ["Surgical evaluation", "Panoramic / CBCT radiograph", "Socket debridement"]
-        meds = [{"name": "Amoxicillin 500mg", "dosage": "Three times daily", "duration": "5 days"}]
-    else:
-        conditions = ["Routine Checkup Findings", "Gingivitis", "Dentin Hypersensitivity"]
-        actions = ["Ultrasonic scaling and polishing", "Review brushing technique", "Recall in 6 months"]
-        meds = [{"name": "Chlorhexidine 0.12% Mouthwash", "dosage": "Rinse 15ml twice daily", "duration": "7 days"}]
-
+    breathing_or_swallowing = any(term in sym_lower for term in ("trouble breathing", "difficulty breathing", "can't swallow", "cannot swallow", "difficulty swallowing"))
+    urgent_signs = any(term in sym_lower for term in ("swelling", "fever", "face swollen", "jaw swollen", "abscess"))
+    urgency = "emergency" if breathing_or_swallowing else "high" if urgent_signs else "moderate" if any(term in sym_lower for term in ("pain", "toothache", "bleeding", "broken")) else "uncertain"
+    actions = ["Arrange an examination with a licensed dentist; text symptoms alone cannot confirm a diagnosis."]
+    if urgent_signs:
+        actions.insert(0, "Contact an urgent dental service today, especially if swelling is increasing or fever is present.")
+    if breathing_or_swallowing:
+        actions.insert(0, "Seek emergency medical care now for breathing or swallowing difficulty.")
     return {
-        "differentialDiagnosis": conditions,
+        "differentialDiagnosis": ["A diagnosis cannot be determined safely from text alone."],
         "recommendedProcedures": actions,
-        "suggestedMedications": meds,
+        "suggestedMedications": [],
         "patientPostCareInstructions": [
-            "Avoid chewing hard or excessively hot/cold foods on the affected quadrant.",
-            "Maintain gentle interdental flossing and soft-bristled tooth brushing.",
-            "Seek immediate emergency care if facial swelling or fever develops."
+            "Avoid foods or drinks that trigger the symptoms and chew on the other side if comfortable.",
+            "For temporary pain relief, ask a pharmacist about suitable over-the-counter options and follow the package label.",
+            "Do not start antibiotics or change prescription medicines without a clinician's instructions."
         ],
         "urgencyLevel": urgency,
-        "potentialConditions": conditions,
+        "potentialConditions": ["A diagnosis cannot be determined safely from text alone."],
         "recommendedActions": actions,
         "disclaimer": DISCLAIMER_TEXT
     }
@@ -75,12 +53,25 @@ async def analyze_symptoms(request: SymptomAnalysisRequest) -> Dict[str, Any]:
         f"Provide a structured clinical suggestion in valid JSON with these exact keys:\n"
         f"\"differentialDiagnosis\" (array of 2-3 possible conditions),\n"
         f"\"recommendedProcedures\" (array of procedures),\n"
-        f"\"suggestedMedications\" (array of objects with name, dosage, duration),\n"
+        f"\"suggestedMedications\" (array of objects with name and generalAdvice; no individualized doses),\n"
         f"\"patientPostCareInstructions\" (array of bullet points),\n"
         f"\"urgencyLevel\" (\"low\", \"moderate\", \"high\", or \"emergency\")"
     )
 
-    raw_response = await gemini_client.generate_clinical_analysis(prompt)
+    prompt += (
+        "\nSafety rules: do not diagnose definitively; do not prescribe antibiotics, prescription drugs, or individualized doses. "
+        "For temporary pain relief, give only general OTC options and advise checking the label and asking a pharmacist, "
+        "especially for pregnancy, children, allergies, chronic illness, or other medicines. Include urgent red flags. "
+        "Set suggestedMedications to an empty array unless only general, non-prescriptive OTC guidance is appropriate. "
+        "Return JSON only."
+    )
+
+    try:
+        raw_response = await gemini_client.generate_clinical_analysis(prompt)
+    except RuntimeError:
+        logger.warning("Gemini unavailable; returning clearly labeled safe triage guidance.")
+        fallback = get_fallback_symptom_analysis(request.symptoms)
+        return {"success": True, "source": "offline-safe-guidance", "data": fallback, "analysis": fallback}
     if raw_response:
         try:
             clean_text = raw_response.strip()
@@ -90,14 +81,15 @@ async def analyze_symptoms(request: SymptomAnalysisRequest) -> Dict[str, Any]:
                 clean_text = clean_text.rsplit("\n", 1)[0]
             parsed = json.loads(clean_text)
             parsed["disclaimer"] = DISCLAIMER_TEXT
+            parsed["suggestedMedications"] = parsed.get("suggestedMedications") or []
             parsed["potentialConditions"] = parsed.get("differentialDiagnosis", [])
             parsed["recommendedActions"] = parsed.get("recommendedProcedures", [])
-            return {"success": True, "source": "gemini-1.5-flash", "data": parsed, "analysis": parsed}
-        except Exception as e:
-            logger.warning("Failed to parse Gemini response as JSON: %s. Using fallback.", e)
+            return {"success": True, "source": "ai-assisted", "data": parsed, "analysis": parsed}
+        except Exception as exc:
+            logger.warning("Gemini response was not valid clinical JSON (%s); using safe guidance.", type(exc).__name__)
 
     fallback = get_fallback_symptom_analysis(request.symptoms)
-    return {"success": True, "source": "dentcare-clinical-rule-engine", "data": fallback, "analysis": fallback}
+    return {"success": True, "source": "offline-safe-guidance", "data": fallback, "analysis": fallback}
 
 
 async def get_treatment_suggestions(request: TreatmentSuggestionRequest) -> Dict[str, Any]:

@@ -1,24 +1,20 @@
-from typing import Optional, List, Union
-from pydantic import BaseModel, Field
-from fastapi import APIRouter, Depends, status
-from app.api.deps import get_current_user
+import json
+import logging
+from typing import Optional
+import filetype
+from pydantic import BaseModel
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from app.api.deps import require_roles
 from app.services import ai_service
+from app.schemas.ai import SymptomAnalysisRequest
+from app.core.config import settings
+from app.integrations.gemini.client import gemini_client
 import time
 
 router = APIRouter(prefix="/ai", tags=["AI Clinical Support"])
-
-
-class SymptomAnalysisRequest(BaseModel):
-    symptoms: str = Field(..., min_length=1)
-    patientAge: Optional[Union[str, int]] = "Adult"
-    medicalHistory: Optional[Union[str, List[str]]] = None
-    teethNumbers: Optional[Union[str, List[int]]] = None
-
-
-class InterpretXRayRequest(BaseModel):
-    xrayType: Optional[str] = "panoramic"
-    teethNumbers: Optional[str] = "Full Arch"
-    clinicalNotes: Optional[str] = ""
+logger = logging.getLogger("dentcare.ai.xray")
+MAX_XRAY_REVIEW_SIZE = min(max(1, settings.MAX_UPLOAD_SIZE_BYTES), 10 * 1024 * 1024)
+XRAY_REVIEW_MIME_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 
 class SendReminderRequest(BaseModel):
@@ -33,7 +29,7 @@ class SendReminderRequest(BaseModel):
 @router.post("/analyze-symptoms", status_code=status.HTTP_200_OK)
 async def analyze_symptoms_route(
     data: SymptomAnalysisRequest,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_roles("patient"))
 ):
     # Support both shapes: frontend expects { success: true, data: {...} }
     res = await ai_service.analyze_symptoms(data)
@@ -48,26 +44,64 @@ async def analyze_symptoms_route(
 
 @router.post("/interpret-xray", status_code=status.HTTP_200_OK)
 async def interpret_xray_route(
-    data: InterpretXRayRequest,
-    current_user: dict = Depends(get_current_user)
+    file: UploadFile = File(...),
+    teeth_numbers: str = Form(default="", max_length=100),
+    clinical_notes: str = Form(default="", max_length=2000),
+    current_user: dict = Depends(require_roles("patient"))
 ):
-    return {
-        "success": True,
-        "data": {
-            "xrayType": data.xrayType or "Periapical",
-            "teethEvaluated": data.teethNumbers or "Full Arch",
-            "suggestedFindings": "Normal alveolar trabeculation with mild interproximal demineralization.",
-            "clinicalRecommendations": "Bitewing radiograph confirmation and localized topical fluoride therapy.",
-            "radiologicalQualityScore": "94% (Diagnostic Quality Grade A)",
-            "disclaimer": "AI-assisted observations are advisory and must be verified by a licensed dental professional."
-        }
-    }
+    image_bytes = await file.read(MAX_XRAY_REVIEW_SIZE + 1)
+    await file.close()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Choose a non-empty X-ray image to review.")
+    if len(image_bytes) > MAX_XRAY_REVIEW_SIZE:
+        raise HTTPException(status_code=413, detail="X-ray images must be 10 MB or smaller.")
+    detected = filetype.guess(image_bytes[:261])
+    mime_type = detected.mime if detected else None
+    if mime_type not in XRAY_REVIEW_MIME_TYPES:
+        raise HTTPException(status_code=415, detail="Use a JPEG, PNG, or WebP image. DICOM files are not supported by this review tool.")
+
+    prompt = (
+        "Review the attached dental radiograph as cautious educational decision support for the patient. "
+        "Do not diagnose, prescribe, recommend medicine, infer history, or claim certainty. "
+        "If this is not clearly a dental radiograph, image quality is poor, or findings are ambiguous, say so clearly. "
+        "Describe only visible observations, state image limitations, and recommend that a licensed dentist review the original image. "
+        "Identify emergency warning signs only when visibly supportable; do not claim their absence proves safety. "
+        "Return JSON only with keys: imageQuality (one of low, limited, adequate, uncertain), observations (array of strings), "
+        "possibleConcerns (array of cautious, non-diagnostic strings), recommendedFollowUp (array of strings), "
+        "limitations (array of strings). Avoid patient-identifying details.\n"
+        f"Patient-provided tooth numbers: {teeth_numbers.strip() or 'not specified'}\n"
+        f"Optional context from patient: {clinical_notes.strip() or 'none provided'}"
+    )
+    try:
+        raw = await gemini_client.generate_xray_review(image_bytes, mime_type, prompt)
+        clean = raw.strip()
+        if clean.startswith("```"):
+            clean = clean.split("\n", 1)[1]
+        if clean.endswith("```"):
+            clean = clean.rsplit("\n", 1)[0]
+        analysis = json.loads(clean)
+        if not isinstance(analysis, dict):
+            raise ValueError("Expected JSON object")
+        for key in ("observations", "possibleConcerns", "recommendedFollowUp", "limitations"):
+            if not isinstance(analysis.get(key), list):
+                analysis[key] = []
+        analysis["disclaimer"] = (
+            "AI-assisted image review is not a diagnosis. Image findings may be missed or incorrect. "
+            "A licensed dentist must review the original image before any care decision. "
+            "If you have severe pain, facial swelling, fever, or trouble breathing or swallowing, seek urgent care."
+        )
+        return {"success": True, "source": "ai-assisted", "data": analysis}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
+    except (json.JSONDecodeError, ValueError, TypeError) as exc:
+        logger.error("Gemini returned invalid X-ray review JSON (%s)", type(exc).__name__)
+        raise HTTPException(status_code=502, detail="X-ray review returned an invalid result. Please retry.") from None
 
 
 @router.post("/send-reminder", status_code=status.HTTP_200_OK)
 async def send_reminder_route(
     data: SendReminderRequest,
-    current_user: dict = Depends(get_current_user)
+    current_user: dict = Depends(require_roles("patient"))
 ):
     channel = (data.channel or "sms").upper()
     msg = (
