@@ -52,9 +52,42 @@ def record_id_values(value: Any) -> list[Any]:
 
 
 async def get_assigned_patient_ids(db: AsyncDatabase, user: Dict[str, Any]) -> list[Any]:
-    """Return patient ids visible to a dentist, or all clinic ids for staff."""
-    patients = await db.patients.find(patient_scope(user), {"_id": 1}).to_list(length=10000)
+    """Return patient ids visible for clinical care."""
+    scope = await clinical_patient_scope(db, user)
+    patients = await db.patients.find(scope, {"_id": 1}).to_list(length=None)
     return [patient["_id"] for patient in patients]
+
+
+async def clinical_patient_scope(db: AsyncDatabase, user: Dict[str, Any],
+                                 query: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Include patients assigned to the doctor or booked with that doctor.
+
+    A cancelled or missed appointment does not grant chart access. Every
+    appointment and patient lookup remains constrained to the same clinic.
+    """
+    if user.get("role") != "dentist":
+        return patient_scope(user, query)
+    dentist_ids = record_id_values(user.get("id"))
+    if not dentist_ids or not ObjectId.is_valid(str(user.get("id") or "")):
+        return patient_scope(user, query)
+    appointments = await db.appointments.find(
+        clinic_scope(user, {
+            "$or": [{field: {"$in": dentist_ids}} for field in ("dentist", "dentistId", "doctorId")],
+            "status": {"$in": ["scheduled", "confirmed", "in-progress", "completed"]},
+        }),
+        {"patient": 1, "patientId": 1},
+    ).to_list(length=None)
+    patient_ids = []
+    for appointment in appointments:
+        for field in ("patient", "patientId"):
+            patient_ids.extend(record_id_values(appointment.get(field)))
+    return {"$and": [
+        clinic_scope(user, query),
+        {"$or": [
+            {"assignedDentist": {"$in": dentist_ids}},
+            {"$and": [{"assignedDentist": None}, {"_id": {"$in": patient_ids}}]},
+        ]},
+    ]}
 
 
 def belongs_to_clinic(record: Dict[str, Any], user: Dict[str, Any]) -> bool:

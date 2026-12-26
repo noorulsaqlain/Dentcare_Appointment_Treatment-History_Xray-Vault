@@ -8,11 +8,11 @@ test('public homepage loads with the DentCare identity', async ({ page }) => {
   await page.route('**/api/**', (route) => route.fulfill({ status: 401, json: { success: false, error: 'Not signed in' } }));
   await page.goto('/');
   await expect(page.getByRole('link', { name: /dentcare/i }).first()).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole('link', { name: /login/i }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('link', { name: /sign in/i }).first()).toBeVisible({ timeout: 15_000 });
   await expect(page).toHaveTitle('DentCare | Dental care, clearly connected');
-  await expect(page.getByRole('heading', { name: 'Care for every next step.' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Dr. Ayesha Khan' })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Book appointment' }).first()).toBeVisible();
+  await expect(page.getByRole('heading', { name: /Dental consultations and treatment in Wapda Town\./ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dr. Ayesha Irfan Sethi' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Book an appointment' }).first()).toBeVisible();
   await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', /services/);
   expect(browserErrors).toEqual([]);
 });
@@ -25,8 +25,7 @@ test('role selection opens the matching secure sign-in workspace', async ({ page
 
   for (const role of ['Patient', 'Doctor', 'Receptionist', 'Admin']) {
     await page.getByRole('radio', { name: new RegExp(role, 'i') }).click();
-    await expect(page.getByText(role, { exact: true }).first()).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: `Sign in as ${role}`, exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Change role' }).click();
     await expect(roleChooser).toBeVisible();
   }

@@ -3,7 +3,7 @@ from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pymongo.errors import PyMongoError
-from app.database.connection import record_mongo_failure
+from app.database.connection import record_mongo_operation_failure
 from app.database.diagnostics import classify_mongo_failure
 import logging
 
@@ -50,7 +50,7 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
     if isinstance(exc, PyMongoError):
         category = classify_mongo_failure(exc)
         if category != "unknown":
-            record_mongo_failure(exc, "request_database_operation")
+            record_mongo_operation_failure(exc, "request_database_operation")
             return JSONResponse(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 content={

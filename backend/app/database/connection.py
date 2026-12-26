@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from app.core.config import settings
 from app.database.diagnostics import classify_mongo_failure, safe_mongo_failure_summary
 import logging
+from pymongo.errors import ConfigurationError, OperationFailure, ServerSelectionTimeoutError
 
 logger = logging.getLogger("dentcare.database")
 
@@ -51,6 +52,16 @@ def record_mongo_failure(exc: Exception, step: str) -> str:
     )
     _retry_delay_seconds = min(_retry_delay_seconds * 2, 60)
     return category
+
+
+def record_mongo_operation_failure(exc: Exception, step: str) -> None:
+    """Only invalidate the shared connection for a confirmed connection failure."""
+    if isinstance(exc, (ConfigurationError, ServerSelectionTimeoutError)) or (
+        isinstance(exc, OperationFailure) and getattr(exc, "code", None) == 18
+    ):
+        record_mongo_failure(exc, step)
+    else:
+        logger.error("mongodb_operation_failed step=%s exception_type=%s", step, type(exc).__name__)
 
 
 def get_mongo_health_state() -> dict:

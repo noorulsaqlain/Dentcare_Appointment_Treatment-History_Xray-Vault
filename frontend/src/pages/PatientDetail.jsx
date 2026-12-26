@@ -7,11 +7,12 @@ import { Badge, DataTable, DeleteConfirmModal, EmptyState, LoadingSpinner, Modal
 import { getApiErrorMessage, invoiceService, patientService, xrayService } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { firstValidationMessage, patientSchema } from '../schemas/formSchemas';
+import { formatPKR } from '../utils/currency';
 
 const unwrap = (response) => response?.data?.data ?? response?.data ?? response;
 const asList = (response) => { const value = unwrap(response); return Array.isArray(value) ? value : []; };
 const dateLabel = (value, pattern = 'MMM d, yyyy') => { if (!value) return '—'; const date = typeof value === 'string' && value.length === 10 ? parseISO(value) : new Date(value); return isValid(date) ? format(date, pattern) : '—'; };
-const money = (value) => `$${Number(value || 0).toFixed(2)}`;
+const money = formatPKR;
 const fullName = (person) => person?.fullName || `${person?.firstName || ''} ${person?.lastName || ''}`.trim() || person?.name || 'Patient';
 
 export default function PatientDetail() {
@@ -19,12 +20,17 @@ export default function PatientDetail() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'administrator';
-  const canEditPatient = ['administrator', 'dentist', 'receptionist'].includes(user?.role);
-  const canEditMedicalHistory = ['administrator', 'dentist'].includes(user?.role);
-  const canViewXrays = ['administrator', 'dentist'].includes(user?.role);
-  const canViewTreatments = ['administrator', 'dentist'].includes(user?.role);
+  const canEditPatientRole = ['administrator', 'dentist', 'receptionist'].includes(user?.role);
+  const canEditMedicalHistoryRole = ['administrator', 'dentist'].includes(user?.role);
+  const canViewXraysRole = ['administrator', 'dentist'].includes(user?.role);
+  const canViewTreatmentsRole = ['administrator', 'dentist'].includes(user?.role);
   const canViewBilling = ['administrator', 'receptionist'].includes(user?.role);
   const [patient, setPatient] = useState(null);
+  const clinicalAccess = user?.role !== 'dentist' || patient?.canAccessClinical === true;
+  const canEditPatient = canEditPatientRole && clinicalAccess;
+  const canEditMedicalHistory = canEditMedicalHistoryRole && clinicalAccess;
+  const canViewXrays = canViewXraysRole && clinicalAccess;
+  const canViewTreatments = canViewTreatmentsRole && clinicalAccess;
   const [history, setHistory] = useState({ treatments: [], appointments: [] });
   const [xrays, setXrays] = useState([]);
   const [invoices, setInvoices] = useState([]);
@@ -43,16 +49,21 @@ export default function PatientDetail() {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const [patientResponse, historyResponse, xrayResponse, invoiceResponse] = await Promise.all([
-        patientService.getById(id), patientService.getHistory(id), canViewXrays ? xrayService.getByPatient(id) : Promise.resolve({ data: [] }), canViewBilling ? invoiceService.getAll({ patient: id, page: 1, limit: 100 }) : Promise.resolve({ data: [] }),
+      const patientResponse = await patientService.getById(id);
+      const record = unwrap(patientResponse);
+      setPatient(record);
+      const hasClinicalAccess = user?.role !== 'dentist' || record?.canAccessClinical === true;
+      const [historyResponse, xrayResponse, invoiceResponse] = await Promise.all([
+        hasClinicalAccess ? patientService.getHistory(id) : Promise.resolve({ data: {} }),
+        canViewXraysRole && hasClinicalAccess ? xrayService.getByPatient(id) : Promise.resolve({ data: [] }),
+        canViewBilling ? invoiceService.getAll({ patient: id, page: 1, limit: 100 }) : Promise.resolve({ data: [] }),
       ]);
-      setPatient(unwrap(patientResponse));
       const historyData = unwrap(historyResponse) || {};
       setHistory({ treatments: Array.isArray(historyData.treatments) ? historyData.treatments : [], appointments: Array.isArray(historyData.appointments) ? historyData.appointments : [] });
       setXrays(asList(xrayResponse)); setInvoices(asList(invoiceResponse));
     } catch (err) { setError(getApiErrorMessage(err, 'The patient record could not be loaded.')); }
     finally { setLoading(false); }
-  }, [id, canViewXrays, canViewBilling]);
+  }, [id, user?.role, canViewXraysRole, canViewBilling]);
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
@@ -80,7 +91,7 @@ export default function PatientDetail() {
     event.preventDefault(); setFormError('');
     const allergies = form.allergies.split(',').map((value) => value.trim()).filter(Boolean);
     const payload = { name: `${form.firstName.trim()} ${form.lastName.trim()}`.trim(), phone: form.phone.trim(), email: form.email.trim() || null, dateOfBirth: form.dateOfBirth, gender: form.gender, address: { street: form.street.trim(), city: form.city.trim(), state: form.state.trim(), zipCode: form.zipCode.trim() }, emergencyContact: { name: form.emergencyName.trim(), phone: form.emergencyPhone.trim(), relationship: form.emergencyRelation.trim() } };
-    if (canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: [], chronicConditions: [] };
+    if (canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: patient?.medications || [], chronicConditions: patient?.chronicConditions || [] };
     const validation = patientSchema.safeParse(payload);
     if (!validation.success) { const message = firstValidationMessage(validation); setFormError(message); toast.error(message); return; }
     setSaving(true);
@@ -97,7 +108,7 @@ export default function PatientDetail() {
     finally { setSaving(false); }
   };
 
-  const tabs = [['overview', 'Overview'], ...(canViewTreatments ? [['treatments', 'Treatment history']] : []), ['appointments', 'Appointments'], ...(canViewXrays ? [['xrays', 'X-Rays']] : []), ...(canViewBilling ? [['invoices', 'Invoices']] : [])];
+  const tabs = [['overview', 'Overview'], ...(canViewTreatments ? [['treatments', 'Treatment history']] : []), ...(clinicalAccess ? [['appointments', 'Appointments']] : []), ...(canViewXrays ? [['xrays', 'X-Rays']] : []), ...(canViewBilling ? [['invoices', 'Invoices']] : [])];
   const treatmentColumns = [{ key: 'procedure', label: 'Treatment' }, { key: 'diagnosis', label: 'Diagnosis' }, { key: 'teethNumbers', label: 'Teeth', sortable: false, render: (value) => Array.isArray(value) ? value.join(', ') || '—' : '—' }, { key: 'createdAt', label: 'Date', render: (value) => dateLabel(value) }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
   const appointmentColumns = [{ key: 'date', label: 'Date & time', render: (value, row) => <span>{dateLabel(value)}<span className="mt-1 block text-xs text-dental-slate">{row.startTime || ''}{row.endTime ? ` – ${row.endTime}` : ''}</span></span> }, { key: 'type', label: 'Visit type', render: (value) => <span className="capitalize">{String(value || '').replaceAll('-', ' ')}</span> }, { key: 'dentist.name', label: 'Dentist' }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
   const invoiceColumns = [{ key: 'invoiceNumber', label: 'Invoice' }, { key: 'createdAt', label: 'Issued', render: (value) => dateLabel(value) }, { key: 'dueDate', label: 'Due', render: (value) => dateLabel(value) }, { key: 'total', label: 'Total', render: (value) => money(value) }, { key: 'balance', label: 'Balance', render: (value) => money(value) }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
@@ -113,6 +124,7 @@ export default function PatientDetail() {
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3"><button type="button" className="btn-ghost min-h-10 px-2" onClick={() => navigate('/patients')}><ArrowLeft size={16} />Back to patients</button>{(canEditPatient || isAdmin) && <div className="flex gap-2">{canEditPatient && <button type="button" className="btn-secondary" onClick={() => setEditOpen(true)}><Edit3 size={16} />Edit record</button>}{isAdmin && <button type="button" className="btn-ghost text-rose-700 hover:bg-rose-50" onClick={() => setDeleteOpen(true)}><Trash2 size={16} />Delete</button>}</div>}</div>
     <section className="panel mb-6 overflow-hidden"><div className="h-2 bg-gradient-to-r from-dental-deep via-dental-accent to-dental-mint" /><div className="p-5 sm:p-7"><div className="flex flex-col gap-5 sm:flex-row sm:items-center"><span className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-dental-mint text-lg font-bold text-dental-deep">{initials || 'PT'}</span><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-3"><h1 className="text-2xl font-bold tracking-tight text-dental-deep sm:text-3xl">{fullName(patient)}</h1>{patient.patientNumber && <span className="rounded-lg border border-dental-border bg-dental-porcelain px-2.5 py-1 font-mono text-xs text-dental-slate">{patient.patientNumber}</span>}<Badge status={patient.status || 'active'} /></div><div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-sm text-dental-slate"><span className="inline-flex items-center gap-1.5"><Phone size={15} className="text-dental-accent" />{patient.phone || 'Phone not listed'}</span>{patient.email && <span className="inline-flex items-center gap-1.5"><Mail size={15} className="text-dental-accent" />{patient.email}</span>}<span className="inline-flex items-center gap-1.5"><UserRound size={15} className="text-dental-accent" />{age != null ? `${age} years` : 'Age not recorded'}{patient.gender ? ` · ${patient.gender}` : ''}{canEditMedicalHistory && patient.bloodGroup ? ` · ${patient.bloodGroup}` : ''}</span></div></div></div><div className="mt-6 flex flex-wrap gap-2 border-t border-dental-border pt-5"><Link className="btn-secondary min-h-10 px-3 text-xs" to="/appointments"><CalendarDays size={15} />Appointments</Link>{canViewTreatments && <Link className="btn-secondary min-h-10 px-3 text-xs" to="/treatments"><Activity size={15} />Treatments</Link>}{canViewXrays && <button className="btn-secondary min-h-10 px-3 text-xs" type="button" onClick={() => setActiveTab('xrays')}><FileImage size={15} />X-Rays ({xrays.length})</button>}</div></div></section>
 
+    {!clinicalAccess && <p className="panel mb-5 p-4 text-sm text-dental-slate">Clinical records are available when you are assigned to this patient or have a qualifying appointment with them.</p>}
     <nav className="mb-5 flex gap-1 overflow-x-auto border-b border-dental-border" role="tablist" aria-label="Patient record sections">{tabs.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={activeTab === key} onClick={() => setActiveTab(key)} className={`min-h-12 shrink-0 border-b-2 px-3 text-sm font-semibold transition sm:px-4 ${activeTab === key ? 'border-dental-accent text-dental-deep' : 'border-transparent text-dental-slate hover:text-dental-deep'}`}>{label}</button>)}</nav>
 
     {activeTab === 'overview' && <div className="grid gap-5 lg:grid-cols-2"><section className="panel panel-pad"><h2 className="section-heading">Contact information</h2><div className="mt-4 space-y-4 text-sm"><div className="flex gap-3"><MapPin size={17} className="mt-0.5 shrink-0 text-dental-accent" /><p className="text-dental-slate">{patient.address?.street || 'Address not listed'}<br />{[patient.address?.city, patient.address?.state, patient.address?.zipCode].filter(Boolean).join(', ')}</p></div><div className="flex gap-3"><Phone size={17} className="mt-0.5 shrink-0 text-dental-accent" /><p className="text-dental-slate">{patient.phone || 'Phone not listed'}</p></div><div className="flex gap-3"><Mail size={17} className="mt-0.5 shrink-0 text-dental-accent" /><p className="text-dental-slate">{patient.email || 'Email not listed'}</p></div></div></section>{canEditMedicalHistory && <section className="panel panel-pad"><h2 className="section-heading">Health overview</h2><div className="mt-4 grid gap-4 sm:grid-cols-2"><div className="rounded-xl bg-dental-porcelain p-4"><p className="text-xs font-semibold uppercase tracking-wide text-dental-slate">Blood group</p><p className="mt-1 text-lg font-semibold text-dental-deep">{patient.bloodGroup || 'Not recorded'}</p></div><div className="rounded-xl bg-dental-porcelain p-4"><p className="text-xs font-semibold uppercase tracking-wide text-dental-slate">Date of birth</p><p className="mt-1 text-sm font-semibold text-dental-deep">{dateLabel(patient.dateOfBirth)}</p></div></div><div className="mt-4"><p className="text-xs font-semibold uppercase tracking-wide text-dental-slate">Allergies</p>{allergyList.length ? <div className="mt-2 flex flex-wrap gap-2">{allergyList.map((allergy, index) => <span key={`${allergy}-${index}`} className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-800">{allergy}</span>)}</div> : <p className="mt-2 text-sm text-dental-slate">No allergies recorded.</p>}</div><div className="mt-4"><p className="text-xs font-semibold uppercase tracking-wide text-dental-slate">Medical history</p><p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-dental-slate">{typeof patient.medicalHistory === 'string' ? patient.medicalHistory || 'No notes recorded.' : patient.medicalHistory?.notes || 'No notes recorded.'}</p></div></section>}<section className="panel panel-pad lg:col-span-2"><h2 className="section-heading">Emergency contact</h2>{patient.emergencyContact?.name || patient.emergencyContact?.phone ? <div className="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm text-dental-slate"><span className="font-semibold text-dental-ink">{patient.emergencyContact?.name || 'Contact'}</span><span>{patient.emergencyContact?.relationship || patient.emergencyContact?.relation || ''}</span><span>{patient.emergencyContact?.phone || 'Phone not listed'}</span></div> : <p className="mt-3 text-sm text-dental-slate">No emergency contact listed.</p>}</section></div>}

@@ -7,7 +7,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.database.connection import get_database
 from app.api.deps import require_roles
 from app.schemas.base import serialize_doc
-from app.services.record_access import clinic_scope, get_assigned_patient_ids, patient_scope, record_id_values
+from app.services.record_access import clinic_scope, get_assigned_patient_ids, patient_scope, clinical_patient_scope, record_id_values
 from app.services.appointment_conflicts import _clinic_timezone
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -60,7 +60,7 @@ async def get_dashboard_stats(
         total_treatments, completed_treatments, active_treatments, total_xrays,
         appointments_this_week, appointments_this_month, month_no_shows, month_completed,
     ) = await asyncio.gather(
-        db.patients.count_documents(patient_scope(current_user)),
+        db.patients.count_documents(await clinical_patient_scope(db, current_user)),
         db.appointments.count_documents(role_scoped_query(current_user, {
             "date": {"$gte": start_of_day, "$lt": end_of_day}
         }, ("dentist", "dentistId"))),

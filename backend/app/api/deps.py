@@ -6,7 +6,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.core.clerk import verify_clerk_token
 from app.core.staff_auth import STAFF_COOKIE_NAME, STAFF_ROLES, verify_staff_access_token
 from app.core.config import settings
-from app.database.connection import ensure_mongo_connection, get_database_if_available, record_mongo_failure
+from app.database.connection import ensure_mongo_connection, get_database_if_available, record_mongo_operation_failure
 from app.repositories import user_repo
 from app.services import auth_service
 from app.services.audit_service import log_audit_event
@@ -14,6 +14,7 @@ from app.services.record_access import get_linked_patient
 from app.schemas.base import serialize_doc
 from pymongo.errors import PyMongoError
 import logging
+import asyncio
 
 bearer_scheme = HTTPBearer(auto_error=False)
 logger = logging.getLogger("dentcare.auth.workspace")
@@ -62,8 +63,14 @@ async def get_current_user(
             db = await ensure_mongo_connection()
         if db is None:
             raise HTTPException(status_code=503, detail="DentCare data is temporarily unavailable. Please retry in a moment.")
-        staff_identity = await db.users_staff.find_one({"_id": ObjectId(payload["sub"])})
-        user = await db.users.find_one({"_id": ObjectId(payload["sub"])})
+        try:
+            staff_identity, user = await asyncio.gather(
+                db.users_staff.find_one({"_id": ObjectId(payload["sub"])}, {"role": 1, "passwordUpdatedAt": 1}),
+                db.users.find_one({"_id": ObjectId(payload["sub"])}),
+            )
+        except PyMongoError as exc:
+            record_mongo_operation_failure(exc, "staff_user_lookup")
+            raise HTTPException(status_code=503, detail="DentCare data is temporarily unavailable. Please retry in a moment.") from None
         if (
             not staff_identity
             or not user
@@ -137,7 +144,7 @@ async def get_current_user(
         )
         raise
     except PyMongoError as exc:
-        record_mongo_failure(exc, "workspace_user_lookup")
+        record_mongo_operation_failure(exc, "workspace_user_lookup")
         logger.error(
             "workspace_profile_failed request_id=%s step=mongo_user_lookup exception_type=%s",
             request_id, type(exc).__name__,

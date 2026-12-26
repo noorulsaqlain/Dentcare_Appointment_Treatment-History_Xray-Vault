@@ -4,11 +4,12 @@ import { Line, Doughnut } from 'react-chartjs-2';
 import { EmptyState } from '../components/common';
 import { BarChart3, ChartPie } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
+import { formatPKR } from '../utils/currency';
 
 ChartJS.register(ArcElement, CategoryScale, Filler, Legend, LinearScale, LineElement, PointElement, Tooltip);
 const cssColor = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const colors = () => [cssColor('--dc-accent'), cssColor('--dc-success'), cssColor('--dc-warning'), cssColor('--dc-info'), cssColor('--dc-danger'), cssColor('--dc-muted')];
-const money = (value) => `$${Number(value || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+const money = formatPKR;
 
 export default function DashboardCharts({ revenue = [], appointmentStatuses = [] }) {
   const revenuePoints = revenue.map((item) => ({ ...item, value: Number(item.revenue ?? item.total ?? 0) }));

@@ -28,7 +28,7 @@ const apiBaseUrl = import.meta.env.DEV ? '/api' : (configuredApiUrl || '/api');
 // Single Axios instance communicating with the single FastAPI backend
 const api = axios.create({
   baseURL: apiBaseUrl,
-  timeout: 15000,
+  timeout: 30000,
   withCredentials: true,
 });
 

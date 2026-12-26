@@ -22,7 +22,7 @@ from app.schemas.base import serialize_doc
 from app.schemas.common import SignedFileURLSchema
 from app.schemas.xray import XRayUploadMetadataSchema
 from app.services.audit_service import log_audit_event
-from app.services.record_access import clinic_scope, patient_scope, get_assigned_patient_ids, get_linked_patient, is_same_record_id
+from app.services.record_access import clinic_scope, patient_scope, clinical_patient_scope, get_assigned_patient_ids, get_linked_patient, is_same_record_id
 from app.services.reference_lookup import reference_ids, load_reference_map
 
 router = APIRouter(prefix="/xrays", tags=["X-Ray Vault"])
@@ -158,7 +158,7 @@ async def _authorize_xray_access(db: AsyncDatabase, xray: Dict[str, Any], user: 
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray file not found")
     elif role == "dentist":
         patient_id = xray.get("patient") or xray.get("patientId")
-        if not patient_id or not await db.patients.find_one(patient_scope(user, {"_id": patient_id})):
+        if not patient_id or not await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": patient_id})):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray file not found")
     elif role != "administrator":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view X-Ray files")
@@ -283,7 +283,7 @@ async def upload_xray(
     clinic_id = current_user.get("clinicId")
     if not clinic_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is not assigned to a clinic")
-    pat_obj = await db.patients.find_one(patient_scope(current_user, {"_id": ObjectId(target_patient_id)}))
+    pat_obj = await db.patients.find_one(await clinical_patient_scope(db, current_user, {"_id": ObjectId(target_patient_id)}))
     if not pat_obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
@@ -443,7 +443,7 @@ async def get_patient_xrays(
         if not linked_patient or not is_same_record_id(p_id, linked_patient.get("_id")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray records not found")
     elif current_user.get("role") == "dentist":
-        if not await db.patients.find_one(patient_scope(current_user, {"_id": p_id})):
+        if not await db.patients.find_one(await clinical_patient_scope(db, current_user, {"_id": p_id})):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray records not found")
     elif current_user.get("role") != "administrator":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to view X-Ray records")
@@ -588,7 +588,7 @@ async def delete_xray(
 
     if current_user.get("role") == "dentist":
         patient_ref = xray.get("patient") or xray.get("patientId")
-        if not patient_ref or not await db.patients.find_one(patient_scope(current_user, {"_id": patient_ref})):
+        if not patient_ref or not await db.patients.find_one(await clinical_patient_scope(db, current_user, {"_id": patient_ref})):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="X-Ray record not found")
 
     private_file = _resolve_vault_file(xray.get("filePath", ""))

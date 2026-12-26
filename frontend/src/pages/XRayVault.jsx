@@ -81,9 +81,9 @@ export default function XRayVault({ patientPortal = false }) {
   useEffect(() => {
     if (isPatient) return undefined;
     let active = true;
-    patientService.getAll({ page: 1, limit: 100 }).then((response) => { if (active) setPatients(asList(response)); }).catch(() => { if (active) toast.error('Patient options could not be loaded.'); });
+    patientService.getAll({ page: 1, limit: 100 }).then((response) => { if (active) setPatients(asList(response).filter((p) => user?.role !== 'dentist' || p.canAccessClinical)); }).catch(() => { if (active) toast.error('Patient options could not be loaded.'); });
     return () => { active = false; };
-  }, [isPatient]);
+  }, [isPatient, user?.role]);
 
   useEffect(() => {
     if (!file || isDicom({ mimeType: file.type, originalFilename: file.name })) { setFilePreview(''); return undefined; }

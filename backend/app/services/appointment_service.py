@@ -9,7 +9,7 @@ from app.schemas.appointment import AppointmentCreateSchema, AppointmentUpdateSc
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
 from app.services.notification_service import notify_appointment_parties
-from app.services.record_access import clinic_scope, patient_scope, get_linked_patient, is_same_record_id
+from app.services.record_access import clinic_scope, patient_scope, clinical_patient_scope, get_linked_patient, is_same_record_id
 from app.services.reference_lookup import reference_ids, load_reference_map
 from app.services.appointment_conflicts import _clinic_timezone, _slot_fields, check_appointment_conflict
 from app.domain.clinical_rules import calculate_end_time as calculate_clinical_end_time, can_transition_appointment, is_valid_time_range
@@ -206,7 +206,7 @@ async def get_appointments(
         load_reference_map(db.users, dentist_ids, clinic_scope(user), {"name": 1, "specialization": 1}),
     )
     if user.get("role") == "dentist":
-        assigned = await load_reference_map(db.patients, patient_ids, patient_scope(user), {**patient_projection, "allergies": 1})
+        assigned = await load_reference_map(db.patients, patient_ids, await clinical_patient_scope(db, user), {**patient_projection, "allergies": 1})
         patients.update(assigned)
     results = []
     for appt in raw_appointments:
@@ -262,7 +262,7 @@ async def get_appointment_by_id(db: AsyncDatabase, appointment_id: str, user: Di
         pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}), patient_projection)
         if pat and user.get("role") == "dentist":
             assigned_patient = await db.patients.find_one(
-                patient_scope(user, {"_id": pat_id}),
+                await clinical_patient_scope(db, user, {"_id": pat_id}),
                 {**patient_projection, "allergies": 1, "medicalHistory": 1, "bloodGroup": 1},
             )
             if assigned_patient:

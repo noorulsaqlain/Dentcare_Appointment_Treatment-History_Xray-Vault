@@ -107,18 +107,18 @@ export const clinicSettingsSchema = z.object({
 });
 
 export const treatmentSchema = z.object({
-  patientId: z.string().min(24).max(64),
+  patientId: z.string().min(24, 'Select a valid patient.').max(64, 'Patient ID is too long.'),
   dentistId: z.string().max(64).optional(),
   appointmentId: z.string().max(64).optional(),
-  treatmentType: z.string().min(1).max(100),
-  diagnosis: z.string().min(1).max(5000),
+  treatmentType: z.string().min(1, 'Enter the procedure.').max(100, 'Procedure must be 100 characters or fewer.'),
+  diagnosis: z.string().min(1, 'Enter the diagnosis.').max(5000, 'Diagnosis must be 5000 characters or fewer.'),
   teeth: z.array(z.object({ toothNumber: z.number().int().min(1).max(32) })).max(32),
   procedure: z.object({ description: z.string().max(240), notes: z.string().max(2000) }),
   prescriptions: z.array(z.object({
-    medication: z.string().min(1).max(120),
-    dosage: z.string().min(1).max(80),
-    frequency: z.string().min(1).max(80),
-    duration: z.string().min(1).max(80),
+    medication: z.string().min(1, 'Enter the medication name.').max(120, 'Medication name must be 120 characters or fewer.'),
+    dosage: z.string().min(1, 'Enter the prescribed dose.').max(80, 'Dose must be 80 characters or fewer.'),
+    frequency: z.string().min(1, 'Enter how often the medication should be taken.').max(80, 'Frequency must be 80 characters or fewer.'),
+    duration: z.string().min(1, 'Enter the prescribed duration.').max(80, 'Duration must be 80 characters or fewer.'),
     instructions: z.string().max(1000).optional(),
   })).max(50),
   cost: z.object({
