@@ -43,7 +43,7 @@ export default function AuditLog() {
   ];
 
   return <div className="page-shell animate-fade-in">
-    <div className="page-header"><div><p className="eyebrow">Administrator</p><h1 className="page-heading mt-2">Audit log</h1><p className="page-subtitle">Review system activity recorded by the clinic workspace.</p></div><div className="rounded-xl border border-dental-border bg-white px-4 py-2 text-sm text-dental-slate"><span className="font-semibold text-dental-deep">{total}</span> matching events</div></div>
+    <div className="page-header"><div><h1 className="page-heading">Audit log</h1><p className="page-subtitle">Review system activity recorded by the clinic workspace.</p></div><div className="rounded-xl border border-dental-border bg-white px-4 py-2 text-sm text-dental-slate"><span className="font-semibold text-dental-deep">{total}</span> matching events</div></div>
     <form onSubmit={submitFilters} className="panel mb-5 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-6 lg:p-5">
       <label className="lg:col-span-2"><span className="field-label">Action</span><input className="control" placeholder="e.g. UPDATE_PATIENT" value={filters.action} onChange={(e) => setFilters((current) => ({ ...current, action: e.target.value }))} /></label>
       <label><span className="field-label">Record type</span><input className="control" placeholder="Patient, Invoice…" value={filters.entity} onChange={(e) => setFilters((current) => ({ ...current, entity: e.target.value }))} /></label>

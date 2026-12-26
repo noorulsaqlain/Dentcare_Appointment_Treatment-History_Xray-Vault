@@ -5,7 +5,7 @@ import { authService, getApiErrorMessage, setAuthTokenGetter } from '../services
 const AuthContext = createContext();
 const VALID_ROLES = new Set(['patient', 'dentist', 'receptionist', 'administrator', 'admin']);
 const normalizeRole = (role) => {
-  const normalized = String(role || 'patient').toLowerCase();
+  const normalized = String(role || 'patient').trim().toLowerCase();
   return normalized === 'admin' ? 'administrator' : normalized;
 };
 
@@ -25,6 +25,7 @@ export const AuthProvider = ({ children }) => {
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState('');
   const fetchingRef = useRef(false);
+  const profileRequestRef = useRef(0);
 
   // Register token getter with unified API client.
   useEffect(() => {
@@ -41,7 +42,8 @@ export const AuthProvider = ({ children }) => {
 
   // Resolve the signed-in Clerk identity to its authoritative clinic role.
   const fetchDbProfile = useCallback(async () => {
-    if (!isSignedIn || !clerkUser) {
+    if (!isClerkLoaded) return;
+    if (isSignedIn && !clerkUser) {
       setDbUser(null);
       setProfileError('');
       setProfileLoading(false);
@@ -50,6 +52,7 @@ export const AuthProvider = ({ children }) => {
 
     if (fetchingRef.current) return;
     fetchingRef.current = true;
+    const requestId = ++profileRequestRef.current;
     setProfileLoading(true);
     setProfileError('');
 
@@ -61,54 +64,88 @@ export const AuthProvider = ({ children }) => {
           response = await authService.getProfile(selectedRole);
           break;
         } catch (requestError) {
+          if (requestId !== profileRequestRef.current) return null;
           const retryable = !requestError?.response || requestError.response.status === 503;
           if (!retryable || attempt === 2) throw requestError;
           await new Promise((resolve) => window.setTimeout(resolve, 800 * (2 ** attempt)));
         }
       }
 
+      if (requestId !== profileRequestRef.current) return null;
       const userData = unwrapProfile(response);
-      const role = String(userData?.role || '').toLowerCase();
+      const role = normalizeRole(userData?.role);
       if (!userData || !(userData.id || userData._id) || !VALID_ROLES.has(role)) {
         throw new Error('DentCare received an incomplete clinic profile. Please retry or contact your clinic administrator.');
       }
-      setDbUser(userData);
+      const normalizedUser = { ...userData, role };
+      setDbUser(normalizedUser);
+      return normalizedUser;
     } catch (error) {
+      if (requestId !== profileRequestRef.current) return null;
       setDbUser(null);
       const fallback = 'DentCare could not load your clinic profile. Please retry or contact your clinic administrator.';
-      const message = error?.message?.startsWith('DentCare received an incomplete')
-        ? error.message
-        : getApiErrorMessage(error, fallback);
-      setProfileError(message);
+      if (error?.response?.status === 401) {
+        const detail = error?.response?.data?.detail;
+        setProfileError(detail === 'Not authorized to access this route'
+          ? 'Please sign in to continue.'
+          : 'Your session expired. Please sign in again.');
+      } else {
+        const message = error?.message?.startsWith('DentCare received an incomplete')
+          ? error.message
+          : getApiErrorMessage(error, fallback);
+        setProfileError(message);
+      }
+      return null;
     } finally {
-      fetchingRef.current = false;
-      setProfileLoading(false);
+      if (requestId === profileRequestRef.current) {
+        fetchingRef.current = false;
+        setProfileLoading(false);
+      }
     }
-  }, [isSignedIn, clerkUser]);
+  }, [isClerkLoaded, isSignedIn, clerkUser]);
+
+  const loginStaff = useCallback(async (email, password) => {
+    // Staff auth is cookie-based and does not depend on Clerk. Invalidate any
+    // slower Clerk profile lookup so it cannot overwrite this staff identity.
+    const requestId = ++profileRequestRef.current;
+    fetchingRef.current = false;
+    setProfileLoading(false);
+    setProfileError('');
+
+    try {
+      const response = await authService.loginStaff(email, password);
+      if (requestId !== profileRequestRef.current) return null;
+      const userData = unwrapProfile(response);
+      const role = normalizeRole(userData?.role);
+      if (!userData || !(userData.id || userData._id) || !VALID_ROLES.has(role) || role === 'patient') {
+        throw new Error('DentCare returned an invalid staff profile. Please contact your clinic administrator.');
+      }
+      const normalizedUser = { ...userData, role };
+      setDbUser(normalizedUser);
+      return normalizedUser;
+    } catch (error) {
+      if (requestId !== profileRequestRef.current) return null;
+      throw error;
+    }
+  }, []);
 
   useEffect(() => {
     if (!isClerkLoaded) return;
-    if (isSignedIn) {
-      fetchDbProfile();
-    } else {
-      setDbUser(null);
-      setProfileError('');
-      setProfileLoading(false);
-    }
+    fetchDbProfile();
   }, [isClerkLoaded, isSignedIn, clerkUser?.id, fetchDbProfile]);
 
   const logout = useCallback(async () => {
     setDbUser(null);
     setProfileError('');
-    // Allow a short best-effort audit request, then always end the Clerk session.
+    // Clear the staff cookie even when its JWT has expired, then end any Clerk session.
     let timeoutId;
     await Promise.race([
       authService.logout().catch(() => {}),
       new Promise((resolve) => { timeoutId = window.setTimeout(resolve, 700); }),
     ]);
     window.clearTimeout(timeoutId);
-    await clerk.signOut();
-  }, [clerk]);
+    if (isSignedIn) await clerk.signOut();
+  }, [clerk, isSignedIn]);
 
   const updateProfile = async (profileData) => {
     const response = await authService.updateProfile(profileData);
@@ -117,8 +154,8 @@ export const AuthProvider = ({ children }) => {
     return updated;
   };
 
-  const loading = !isClerkLoaded || (isSignedIn && profileLoading);
-  const isAuthenticated = isClerkLoaded && isSignedIn && !!dbUser;
+  const loading = !isClerkLoaded || profileLoading;
+  const isAuthenticated = isClerkLoaded && !!dbUser;
   const normalizedRole = normalizeRole(dbUser?.role);
 
   const value = {
@@ -130,6 +167,7 @@ export const AuthProvider = ({ children }) => {
     profileLoading,
     authError: profileError,
     logout,
+    loginStaff,
     updateProfile,
     refreshUser: fetchDbProfile,
   };

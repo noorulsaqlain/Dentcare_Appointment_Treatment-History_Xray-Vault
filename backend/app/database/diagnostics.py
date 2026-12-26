@@ -44,7 +44,10 @@ def safe_mongo_failure_summary(category: MongoFailureCategory, error_code: int |
     return {
         "authentication_failed": "MongoDB rejected the configured database credentials.",
         "network_timeout": "MongoDB server selection or network connection timed out.",
-        "dns_error": "MongoDB Atlas SRV/TXT DNS resolution failed.",
+        "dns_error": (
+            "MongoDB Atlas endpoint DNS resolution failed. Verify the configured cluster hostname and that the cluster is active; "
+            "make sure the system DNS resolver can resolve Atlas SRV/TXT records and replica-set node hostnames."
+        ),
         "tls_error": "TLS negotiation with MongoDB failed.",
         "configuration_error": "MongoDB URI or client configuration is invalid.",
         "unknown": "MongoDB driver reported an unclassified connection or command failure.",

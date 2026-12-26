@@ -13,7 +13,6 @@ services:
       - "8000:8000"
     environment:
       - PORT=8000
-      - JWT_SECRET=super_secret_dentcare_jwt_key_2026_min_32_chars
       - APP_ENV=production
     volumes:
       - ./backend/storage:/app/storage

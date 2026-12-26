@@ -63,3 +63,32 @@ async def test_clerk_webhook_rejects_bad_signature(async_client, monkeypatch):
         headers={"svix-id": "msg_bad", "svix-timestamp": str(int(time.time())), "svix-signature": "v1,invalid"},
     )
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_clerk_webhook_does_not_provision_staff_accounts(async_client, mock_db, monkeypatch):
+    signing_secret = b"temporary-test-webhook-key"
+    monkeypatch.setattr(settings, "CLERK_WEBHOOK_SECRET", "whsec_" + base64.b64encode(signing_secret).decode())
+    payload = {
+        "type": "user.created",
+        "data": {
+            "id": "staff-created-in-clerk",
+            "first_name": "Legacy",
+            "last_name": "Staff",
+            "primary_email_address_id": "email_1",
+            "email_addresses": [{
+                "id": "email_1",
+                "email_address": "dentist@dentcare.com",
+                "verification": {"status": "verified"},
+            }],
+        },
+    }
+    body = json.dumps(payload, separators=(",", ":")).encode()
+    response = await async_client.post(
+        "/api/webhooks/clerk",
+        content=body,
+        headers=signed_headers("msg_staff_signup_disabled", body, signing_secret),
+    )
+    assert response.status_code == 200
+    assert response.json()["deferred"] is True
+    assert await mock_db.users.find_one({"clerkId": "staff-created-in-clerk"}) is None

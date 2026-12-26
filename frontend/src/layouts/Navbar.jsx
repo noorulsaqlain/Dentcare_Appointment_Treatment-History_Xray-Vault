@@ -86,10 +86,10 @@ export default function Navbar({ onMenu }) {
     <div className="flex min-w-0 items-center gap-3">
       <button type="button" onClick={onMenu} className="icon-button lg:hidden" aria-label="Open navigation"><Menu size={21} /></button>
       <div className="min-w-0">
-        <h1 className="truncate text-lg font-semibold tracking-tight text-dental-deep sm:text-xl">{currentTitle}</h1>
-        <nav aria-label="Breadcrumb" className="mt-0.5 hidden items-center gap-1.5 text-xs text-dental-slate sm:flex">
+        <p className="truncate text-lg font-semibold tracking-tight text-dental-deep sm:text-xl">{currentTitle}</p>
+        {path.length > 1 && <nav aria-label="Breadcrumb" className="mt-0.5 hidden items-center gap-1.5 text-xs text-dental-slate sm:flex">
           <Link to="/dashboard" className="hover:text-dental-accent">Workspace</Link>{crumbs.map((crumb, index) => <React.Fragment key={crumb.to}><span aria-hidden="true">/</span>{index === crumbs.length - 1 ? <span className="truncate font-medium text-dental-ink">{crumb.title}</span> : <Link to={crumb.to} className="hover:text-dental-accent">{crumb.title}</Link>}</React.Fragment>)}
-        </nav>
+        </nav>}
       </div>
     </div>
 

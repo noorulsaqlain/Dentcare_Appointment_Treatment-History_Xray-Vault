@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 from typing import Dict, Any, List, Optional
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -6,7 +7,9 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.schemas.treatment import TreatmentCreateSchema, TreatmentUpdateSchema
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
-from app.services.record_access import clinic_scope, get_linked_patient, is_same_record_id
+from app.services.record_access import clinic_scope, patient_scope, clinical_patient_scope, get_linked_patient, is_same_record_id, record_id_values
+from app.services.reference_lookup import reference_ids, load_reference_map
+from app.domain.clinical_rules import are_valid_tooth_numbers, can_transition_treatment
 
 
 async def get_treatments(
@@ -29,12 +32,23 @@ async def get_treatments(
         if patient_id and not is_same_record_id(patient_id, linked_patient.get("_id")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment not found")
         patient_id = str(linked_patient["_id"])
+    elif user.get("role") == "dentist":
+        dentist_values = record_id_values(user.get("id"))
+        if not dentist_values:
+            return {"success": True, "count": 0, "pagination": {"page": page, "limit": limit, "totalPages": 1, "total": 0}, "data": []}
+        filters.append({"$or": [{"dentist": {"$in": dentist_values}}, {"dentistId": {"$in": dentist_values}}]})
 
-    if patient_id and ObjectId.is_valid(patient_id):
+    if patient_id:
+        if not ObjectId.is_valid(patient_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
         filters.append({"$or": [{"patient": ObjectId(patient_id)}, {"patientId": ObjectId(patient_id)}]})
-    if dentist_id and ObjectId.is_valid(dentist_id):
+    if dentist_id:
+        if not ObjectId.is_valid(dentist_id):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
         filters.append({"$or": [{"dentist": ObjectId(dentist_id)}, {"dentistId": ObjectId(dentist_id)}]})
     if status_filter:
+        if status_filter not in {"planned", "in-progress", "completed"}:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid treatment status filter")
         filters.append({"status": status_filter})
 
     query: Dict[str, Any] = filters[0] if len(filters) == 1 else {"$and": filters}
@@ -46,12 +60,16 @@ async def get_treatments(
         cursor = cursor.skip(skip).limit(limit)
 
     raw_treatments = await cursor.to_list(length=limit if limit > 0 else None)
+    patients, dentists = await asyncio.gather(
+        load_reference_map(db.patients, reference_ids(raw_treatments, "patient", "patientId"), clinic_scope(user), {"firstName": 1, "lastName": 1, "name": 1}),
+        load_reference_map(db.users, reference_ids(raw_treatments, "dentist", "dentistId"), clinic_scope(user), {"name": 1, "specialization": 1}),
+    )
     results = []
     for t in raw_treatments:
         serialized = serialize_doc(t)
         pat_id = t.get("patient") or t.get("patientId")
         if pat_id and isinstance(pat_id, ObjectId):
-            pat = await db.patients.find_one(clinic_scope(user, {"_id": pat_id}), {"firstName": 1, "lastName": 1, "name": 1})
+            pat = patients.get(pat_id)
             if pat:
                 pat_ser = serialize_doc(pat)
                 first = pat.get("firstName", "")
@@ -61,7 +79,7 @@ async def get_treatments(
 
         dent_id = t.get("dentist") or t.get("dentistId")
         if dent_id and isinstance(dent_id, ObjectId):
-            dent = await db.users.find_one(clinic_scope(user, {"_id": dent_id}), {"name": 1, "specialization": 1})
+            dent = dentists.get(dent_id)
             if dent:
                 serialized["dentist"] = serialize_doc(dent)
         results.append(serialized)
@@ -82,19 +100,21 @@ async def get_treatments(
 async def get_patient_treatments(
     db: AsyncDatabase,
     patient_id: str,
-    user: Dict[str, Any]
+    user: Dict[str, Any],
+    page: int = 1,
+    limit: int = 20,
 ) -> Dict[str, Any]:
-    """Retrieves all treatments for a specific patient."""
+    """Retrieves a paginated treatment history for a specific patient."""
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-    patient = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(patient_id)}))
+    patient = await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
     if user.get("role") == "patient":
         linked_patient = await get_linked_patient(db, user)
         if not linked_patient or not is_same_record_id(patient_id, linked_patient.get("_id")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-    return await get_treatments(db, user, patient_id=patient_id, limit=0)
+    return await get_treatments(db, user, patient_id=patient_id, page=page, limit=limit)
 
 
 async def get_treatment_by_id(
@@ -109,6 +129,13 @@ async def get_treatment_by_id(
     t = await db.treatments.find_one(clinic_scope(user, {"_id": ObjectId(treatment_id)}))
     if not t:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
+
+    if user.get("role") == "dentist":
+        dentist_ref = t.get("dentist") or t.get("dentistId")
+        patient_ref = t.get("patient") or t.get("patientId")
+        assigned_patient = patient_ref and await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": patient_ref}))
+        if not is_same_record_id(dentist_ref, user.get("id")) and not assigned_patient:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
 
     serialized = serialize_doc(t)
     pat_id = t.get("patient") or t.get("patientId")
@@ -139,7 +166,7 @@ async def create_treatment(
     clinic_id = user.get("clinicId")
     if not clinic_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is not assigned to a clinic")
-    patient = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(data.patientId)}))
+    patient = await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": ObjectId(data.patientId)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
@@ -176,9 +203,8 @@ async def create_treatment(
 
     # Validate teeth numbers are in range 1-32
     teeth_numbers = [t.toothNumber for t in data.teeth] if data.teeth else []
-    for num in teeth_numbers:
-        if num < 1 or num > 32:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tooth numbers must be between 1 and 32")
+    if not are_valid_tooth_numbers(teeth_numbers):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Tooth numbers must be between 1 and 32")
 
     treatment_doc = {
         "patient": ObjectId(data.patientId),
@@ -234,13 +260,34 @@ async def update_treatment(
     existing = await db.treatments.find_one(clinic_scope(user, {"_id": ObjectId(treatment_id)}))
     if not existing:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
+    if user.get("role") == "dentist" and not is_same_record_id(existing.get("dentist") or existing.get("dentistId"), user.get("id")):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Treatment record not found")
 
     update_data = data.model_dump(exclude_unset=True)
+    # Store the same representation used by create_treatment. The edit form
+    # submits nested procedure and cost objects.
+    if isinstance(update_data.get("procedure"), dict):
+        procedure = update_data.pop("procedure")
+        update_data["procedure"] = procedure.get("description") or update_data.get("treatmentType") or existing.get("treatmentType", "")
+        update_data["description"] = procedure.get("notes", "")
+    if isinstance(update_data.get("cost"), dict):
+        cost = update_data.pop("cost")
+        total = cost.get("treatmentCost", 0)
+        deductions = cost.get("discount", 0) + cost.get("insuranceCovered", 0)
+        if deductions > total:
+            raise HTTPException(status_code=400, detail="Discount and insurance cannot exceed the treatment cost")
+        cost["finalAmount"] = total - deductions
+        update_data["costDetails"] = cost
+        update_data["cost"] = cost["finalAmount"]
+    if isinstance(update_data.get("prescriptions"), list):
+        update_data["medications"] = [
+            {"name": p["medication"], "dosage": p["dosage"], "duration": p["duration"]}
+            for p in update_data["prescriptions"]
+        ]
     if "status" in update_data and update_data["status"] != existing.get("status"):
-        allowed = {"planned": {"in-progress"}, "in-progress": {"completed"}, "completed": set()}
-        if update_data["status"] not in allowed.get(existing.get("status", "planned"), set()):
+        if not can_transition_treatment(existing.get("status", "planned"), update_data["status"]):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Cannot move a treatment from {existing.get('status')} to {update_data['status']}")
-    if "teeth" in update_data and update_data["teeth"]:
+    if isinstance(update_data.get("teeth"), list):
         update_data["teethNumbers"] = [t["toothNumber"] for t in update_data["teeth"] if "toothNumber" in t]
 
     update_data["updatedAt"] = datetime.now(timezone.utc)

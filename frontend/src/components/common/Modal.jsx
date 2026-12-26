@@ -3,17 +3,23 @@ import { X } from 'lucide-react';
 
 const Modal = ({ isOpen, onClose, title, children, size = 'md', footer }) => {
   const dialogRef = useRef(null);
+  const onCloseRef = useRef(onClose);
   const titleId = useId();
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
     const previousFocus = document.activeElement;
+    const previousOverflow = document.body.style.overflow;
     const dialog = dialogRef.current;
     const focusable = () => dialog?.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') || [];
-    const first = focusable()[0];
+    const first = dialog?.querySelector('input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled])') || focusable()[0];
     (first || dialog)?.focus();
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose?.(); return; }
+      if (event.key === 'Escape') { event.preventDefault(); onCloseRef.current?.(); return; }
       if (event.key === 'Tab') {
         const elements = [...focusable()];
         if (!elements.length) { event.preventDefault(); dialog?.focus(); return; }
@@ -26,11 +32,11 @@ const Modal = ({ isOpen, onClose, title, children, size = 'md', footer }) => {
     document.body.style.overflow = 'hidden';
     document.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = '';
+      document.body.style.overflow = previousOverflow;
       document.removeEventListener('keydown', onKeyDown);
-      previousFocus?.focus?.();
+      if (previousFocus?.isConnected) previousFocus.focus?.();
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
   const sizeClasses = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-5xl' };

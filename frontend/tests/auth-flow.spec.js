@@ -1,25 +1,74 @@
 import { expect, test } from '@playwright/test';
 
 test('public homepage loads with the DentCare identity', async ({ page }) => {
+  const browserErrors = [];
+  page.on('requestfailed', (request) => browserErrors.push(`Request failed: ${request.url()}`));
+  page.on('pageerror', (error) => browserErrors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()); });
+  await page.route('**/api/**', (route) => route.fulfill({ status: 401, json: { success: false, error: 'Not signed in' } }));
   await page.goto('/');
-  await expect(page.getByRole('link', { name: /dentcare/i }).first()).toBeVisible();
-  await expect(page.getByRole('link', { name: /login/i }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: /dentcare/i }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('link', { name: /sign in/i }).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page).toHaveTitle('DentCare | Dental care, clearly connected');
+  await expect(page.getByRole('heading', { name: /Dental consultations and treatment in Wapda Town\./ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Dr. Ayesha Irfan Sethi' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Book an appointment' }).first()).toBeVisible();
+  await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', /services/);
+  expect(browserErrors).toEqual([]);
 });
 
 test('role selection opens the matching secure sign-in workspace', async ({ page }) => {
   await page.goto('/login');
 
   const roleChooser = page.getByRole('radiogroup', { name: 'Choose a sign-in role' });
-  await expect(roleChooser).toBeVisible();
+  await expect(roleChooser).toBeVisible({ timeout: 15_000 });
 
   for (const role of ['Patient', 'Doctor', 'Receptionist', 'Admin']) {
     await page.getByRole('radio', { name: new RegExp(role, 'i') }).click();
-    await expect(page.getByText(role, { exact: true }).first()).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: `Sign in as ${role}`, exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Change role' }).click();
     await expect(roleChooser).toBeVisible();
   }
 });
+
+for (const workspace of [
+  { label: 'Doctor', role: 'dentist', path: '/doctor', blockedPath: '/admin' },
+  { label: 'Receptionist', role: 'receptionist', path: '/reception', blockedPath: '/doctor' },
+  { label: 'Admin', role: 'administrator', path: '/admin', blockedPath: '/doctor' },
+]) {
+  test(`${workspace.label} staff login opens its workspace and blocks another role`, async ({ page }) => {
+    let signedIn = false;
+    const account = {
+      id: crypto.randomUUID(),
+      name: `DentCare ${workspace.label}`,
+      email: `pw-${crypto.randomUUID()}@example.com`,
+      role: workspace.role,
+      clinicId: crypto.randomUUID(),
+      isActive: true,
+      status: 'active',
+    };
+    await page.route('**/api/**', (route) => route.fulfill({ status: 200, json: { success: true, data: [] } }));
+    await page.route('**/api/auth/me', (route) => route.fulfill({
+      status: signedIn ? 200 : 401,
+      json: signedIn ? { success: true, data: account } : { success: false, error: 'Not authorized to access this route' },
+    }));
+    await page.route('**/api/auth/staff/login', async (route) => {
+      signedIn = true;
+      await route.fulfill({ status: 200, json: { success: true, data: account } });
+    });
+
+    await page.goto('/login');
+    await page.getByRole('radio', { name: new RegExp(workspace.label, 'i') }).click();
+    await expect(page.getByRole('button', { name: 'Sign in securely' })).toBeEnabled();
+    await page.getByLabel('Work email').fill(account.email);
+    await page.getByRole('textbox', { name: 'Password', exact: true }).fill(`${crypto.randomUUID()}${crypto.randomUUID()}`);
+    await page.getByRole('button', { name: 'Sign in securely' }).click();
+    await expect(page).toHaveURL(new RegExp(`${workspace.path.replace('/', '\\/')}$`));
+
+    await page.goto(workspace.blockedPath);
+    await expect(page).toHaveURL(/\/403$/);
+  });
+}
 
 test('workspace API failures show a clear recovery message', async ({ page }) => {
   await page.goto('/');

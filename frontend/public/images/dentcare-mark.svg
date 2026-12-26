@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="DentCare tooth emblem">
+  <defs>
+    <linearGradient id="tile" x2=".85" y2="1">
+      <stop stop-color="#51d7c3"/><stop offset=".45" stop-color="#138d83"/><stop offset="1" stop-color="#07504f"/>
+    </linearGradient>
+    <linearGradient id="edge" x2=".7" y2="1">
+      <stop stop-color="#b6f3e5"/><stop offset=".4" stop-color="#43b8ac"/><stop offset="1" stop-color="#063b43"/>
+    </linearGradient>
+    <linearGradient id="enamel" x1=".13" y1=".05" x2=".85" y2=".95">
+      <stop stop-color="#fff"/><stop offset=".38" stop-color="#f1fffb"/><stop offset=".7" stop-color="#c4eee5"/><stop offset="1" stop-color="#76c2b7"/>
+    </linearGradient>
+    <radialGradient id="shine" cx=".25" cy=".14" r=".8">
+      <stop stop-color="#fff" stop-opacity=".65"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-35%" y="-30%" width="170%" height="180%">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+    <path id="tooth" d="M39 28c9-5 16-2 24 2 4 2 6 2 10 0 10-5 18-7 26 0 12 10 8 26 3 39-4 11-7 21-10 32-2 8-6 14-11 14-7 0-9-11-12-22-2-8-4-13-7-13s-5 5-7 13c-3 11-5 22-12 22-6 0-10-8-12-16-3-13-6-23-10-33-5-14-6-27 4-35 4-3 9-4 14-4z"/>
+  </defs>
+  <rect x="3" y="5" width="122" height="121" rx="32" fill="#064848"/>
+  <rect x="3" y="2" width="122" height="120" rx="32" fill="url(#tile)" stroke="#74d8c7" stroke-opacity=".7"/>
+  <path d="M13 36C17 15 30 8 51 7" fill="none" stroke="#c0ffef" stroke-opacity=".5" stroke-width="2" stroke-linecap="round"/>
+  <use href="#tooth" transform="translate(1 4)" fill="#063c43" opacity=".65" filter="url(#shadow)"/>
+  <use href="#tooth" transform="translate(1 3)" fill="url(#edge)"/>
+  <use href="#tooth" fill="url(#enamel)" stroke="#e4fff6" stroke-width="1"/>
+  <use href="#tooth" fill="url(#shine)"/>
+  <path d="M36 39c5-6 12-7 19-4" fill="none" stroke="#fff" stroke-opacity=".9" stroke-width="3" stroke-linecap="round"/>
+  <path d="M105 18v12m-6-6h12" stroke="#ecfff6" stroke-width="3" stroke-linecap="round"/>
+</svg>

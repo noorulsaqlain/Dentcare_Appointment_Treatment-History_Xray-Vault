@@ -4,7 +4,7 @@ from datetime import timedelta
 from bson import ObjectId
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
-from tests.conftest import create_test_clerk_token
+from tests.conftest import create_staff_test_headers, create_test_clerk_token
 from app.services.appointment_service import calculate_end_time
 import app.database.connection as database_connection
 
@@ -22,14 +22,14 @@ async def test_missing_token_returns_401(async_client):
 
 @pytest.mark.asyncio
 async def test_valid_token_returns_profile(async_client):
-    """Valid token returns 200 with authenticated user profile from MongoDB."""
-    token = create_test_clerk_token(sub="user_dentist_123")
+    """Patient Clerk token resolves to its authoritative clinic profile."""
+    token = create_test_clerk_token(sub="user_patient_123")
     resp = await async_client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 200
     data = resp.json()
     assert data["success"] is True
-    assert data["data"]["email"] == "dentist@dentcare.com"
-    assert data["data"]["role"] == "dentist"
+    assert data["data"]["email"] == "patient@dentcare.com"
+    assert data["data"]["role"] == "patient"
 
 
 @pytest.mark.asyncio
@@ -89,11 +89,11 @@ async def test_suspended_account_blocked_403(async_client):
 
 # 3. RBAC ROLE PERMISSIONS & PRIVILEGE ESCALATION
 @pytest.mark.asyncio
-async def test_receptionist_can_read_treatments_200(async_client):
-    """Receptionists have read-only access to the treatment list."""
+async def test_receptionist_cannot_read_treatments_403(async_client):
+    """Treatment records are clinical data and remain unavailable to receptionists."""
     token = create_test_clerk_token(sub="user_reception_123")
     resp = await async_client.get("/api/treatments", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -126,9 +126,8 @@ async def test_dentist_denied_from_admin_panel_403(async_client):
 
 @pytest.mark.asyncio
 async def test_administrator_allowed_on_admin_panel_200(async_client):
-    """Administrator can list users."""
-    token = create_test_clerk_token(sub="user_admin_123")
-    resp = await async_client.get("/api/admin/users", headers={"Authorization": f"Bearer {token}"})
+    """Configured administrator can list users with a staff session."""
+    resp = await async_client.get("/api/admin/users", headers=create_staff_test_headers("60d5ec49f1b2c82e88a11111", "administrator"))
     assert resp.status_code == 200
     data = resp.json()
     assert data["success"] is True
@@ -138,37 +137,33 @@ async def test_administrator_allowed_on_admin_panel_200(async_client):
 @pytest.mark.asyncio
 async def test_self_role_change_blocked_400(async_client, mock_db):
     """Administrator cannot modify their own role (self-promotion / self-lockout block)."""
-    token = create_test_clerk_token(sub="user_admin_123")
+    headers = create_staff_test_headers("60d5ec49f1b2c82e88a11111", "administrator")
     admin_doc = await mock_db.users.find_one({"clerkId": "user_admin_123"})
     admin_id = str(admin_doc["_id"])
     
     resp = await async_client.put(
         f"/api/admin/users/{admin_id}/role",
         json={"role": "dentist"},
-        headers={"Authorization": f"Bearer {token}"}
+        headers=headers
     )
-    assert resp.status_code == 400
+    assert resp.status_code == 410
     data = resp.json()
-    assert "Cannot change your own role" in data["error"]
+    assert "managed through clinic configuration" in data["error"]
 
 
 @pytest.mark.asyncio
 async def test_admin_change_other_user_role_200(async_client, mock_db):
     """Administrator can change another user's role to an Option A role."""
-    token = create_test_clerk_token(sub="user_admin_123")
+    headers = create_staff_test_headers("60d5ec49f1b2c82e88a11111", "administrator")
     patient_doc = await mock_db.users.find_one({"clerkId": "user_patient_123"})
     patient_id = str(patient_doc["_id"])
 
     resp = await async_client.put(
         f"/api/admin/users/{patient_id}/role",
         json={"role": "dentist"},
-        headers={"Authorization": f"Bearer {token}"}
+        headers=headers
     )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["success"] is True
-    assert data["data"]["role"] == "dentist"
-    assert data["metadataSynced"] is True
+    assert resp.status_code == 410
 
 
 # 4. USER SYNCHRONIZATION (FIRST LOGIN, DUPLICATE CHECK, EMAIL LINKING)
@@ -251,10 +246,7 @@ async def test_legacy_email_links_to_clerk_id(async_client, mock_db):
     assert legacy_doc.get("clerkId") is None
 
     resp = await async_client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
-    assert resp.status_code == 200
-    data = resp.json()
-    # Preserves original role ("dentist")
-    assert data["data"]["role"] == "dentist"
+    assert resp.status_code == 403
 
     # Database doc now has clerkId linked to original _id
     updated_doc = await mock_db.users.find_one({"email": "legacy@dentcare.com"})

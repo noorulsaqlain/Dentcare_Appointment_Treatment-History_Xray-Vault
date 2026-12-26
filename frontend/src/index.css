@@ -91,7 +91,7 @@
   .btn-ghost { @apply btn text-dental-slate hover:bg-dental-mint hover:text-dental-deep; }
   .btn-danger { @apply btn bg-dental-danger text-white hover:brightness-90; }
   .icon-button { @apply inline-flex h-11 w-11 items-center justify-center rounded-xl text-dental-slate transition hover:bg-dental-mint hover:text-dental-deep; }
-  .control { @apply min-h-11 w-full rounded-xl border border-dental-border bg-white px-3.5 py-2.5 text-sm text-dental-ink shadow-sm placeholder:text-slate-400 transition; }
+  .control { @apply min-h-11 w-full rounded-xl border border-dental-border bg-white px-3.5 py-2.5 text-sm text-dental-ink shadow-sm placeholder:text-slate-500 transition; }
   .control:focus { @apply border-dental-accent; outline: 2px solid var(--dc-primary-600); outline-offset: 2px; box-shadow: none; }
   .control:disabled { @apply cursor-not-allowed bg-slate-50 text-slate-500; }
   .field-label { @apply mb-1.5 block text-sm font-medium text-dental-ink; }

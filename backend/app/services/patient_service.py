@@ -7,8 +7,9 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.schemas.patient import PatientCreateSchema, PatientUpdateSchema, MedicalHistorySchema
 from app.schemas.base import serialize_doc
 from app.services.audit_service import log_audit_event
-from app.services.record_access import clinic_scope, get_linked_patient, is_same_record_id
+from app.services.record_access import clinic_scope, patient_scope, clinical_patient_scope, get_linked_patient, is_same_record_id
 from app.services.sequence_service import next_daily_identifier
+from app.services.reference_lookup import reference_ids, load_reference_map
 
 
 async def generate_patient_id(db: AsyncDatabase, clinic_id: str) -> str:
@@ -20,6 +21,13 @@ async def generate_patient_id(db: AsyncDatabase, clinic_id: str) -> str:
 def build_clinic_filter(user: Dict[str, Any], base_filter: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Enforces multi-tenant clinic isolation."""
     return clinic_scope(user, base_filter)
+
+
+DIRECTORY_FIELDS = {"_id", "id", "firstName", "lastName", "name", "patientNumber", "patientId", "phone", "email", "dateOfBirth", "gender", "status", "createdAt", "assignedDentist"}
+
+
+def directory_record(patient: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in serialize_doc(patient).items() if key in DIRECTORY_FIELDS}
 
 
 async def get_patients(
@@ -38,7 +46,7 @@ async def get_patients(
     if sort_by not in allowed_sort_fields:
         sort_by = "createdAt"
     query: Dict[str, Any] = {}
-    query = build_clinic_filter(user, query)
+    query = clinic_scope(user, query) if user.get("role") == "dentist" else patient_scope(user, query)
 
     if user.get("role") == "patient":
         linked_patient = await get_linked_patient(db, user)
@@ -67,14 +75,29 @@ async def get_patients(
         cursor = cursor.skip(skip).limit(limit)
 
     patients_raw = await cursor.to_list(length=limit if limit > 0 else None)
+    clinical_ids = set()
+    if user.get("role") == "dentist" and patients_raw:
+        scope = await clinical_patient_scope(db, user, {"_id": {"$in": [p["_id"] for p in patients_raw]}})
+        visible = await db.patients.find(scope, {"_id": 1}).to_list(length=None)
+        clinical_ids = {str(p["_id"]) for p in visible}
     serialized = []
     for p in patients_raw:
-        item = serialize_doc(p)
+        if user.get("role") == "dentist":
+            can_access = str(p["_id"]) in clinical_ids
+            item = serialize_doc(p) if can_access else directory_record(p)
+            item["canAccessClinical"] = can_access
+        else:
+            item = serialize_doc(p)
+        if user.get("role") == "receptionist":
+            for field in ("medicalHistory", "allergies", "bloodGroup", "medications", "chronicConditions"):
+                item.pop(field, None)
         # Ensure fullName / name exists for UI
         first = p.get("firstName", "")
         last = p.get("lastName", "")
         item["fullName"] = f"{first} {last}".strip() if (first or last) else p.get("name", "")
         item["name"] = item["fullName"]
+        if user.get("role") == "dentist":
+            item["canViewProfile"] = item["canAccessClinical"] or p.get("assignedDentist") is None
         serialized.append(item)
 
     return {
@@ -96,8 +119,21 @@ async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, 
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    query = build_clinic_filter(user, {"_id": ObjectId(patient_id)})
-    patient = await db.patients.find_one(query)
+    if user.get("role") == "dentist":
+        patient = await db.patients.find_one(
+            await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)})
+        )
+        if not patient:
+            directory = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(patient_id)}))
+            if not directory or directory.get("assignedDentist") is not None:
+                raise HTTPException(status_code=404, detail="Patient not found")
+            res = directory_record(directory)
+            res["fullName"] = f"{directory.get('firstName', '')} {directory.get('lastName', '')}".strip() or directory.get("name", "")
+            res["name"] = res["fullName"]
+            res["canAccessClinical"] = False
+            return {"success": True, "data": res}
+    else:
+        patient = await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
     if user.get("role") == "patient":
@@ -107,11 +143,16 @@ async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, 
 
     p_id = ObjectId(patient_id)
     related_query = clinic_scope(user, {"$or": [{"patient": p_id}, {"patientId": p_id}]})
-    treatments_count = await db.treatments.count_documents(related_query)
+    treatments_count = 0 if user.get("role") == "receptionist" else await db.treatments.count_documents(related_query)
     appointments_count = await db.appointments.count_documents(related_query)
     xrays_count = await db.xrays.count_documents(related_query)
 
     res = serialize_doc(patient)
+    if user.get("role") == "dentist":
+        res["canAccessClinical"] = True
+    if user.get("role") == "receptionist":
+        for field in ("medicalHistory", "allergies", "bloodGroup", "medications", "chronicConditions"):
+            res.pop(field, None)
     first = patient.get("firstName", "")
     last = patient.get("lastName", "")
     res["fullName"] = f"{first} {last}".strip() if (first or last) else patient.get("name", "")
@@ -124,12 +165,18 @@ async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, 
     return {"success": True, "data": res}
 
 
-async def get_patient_history(db: AsyncDatabase, patient_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+async def get_patient_history(
+    db: AsyncDatabase,
+    patient_id: str,
+    user: Dict[str, Any],
+    page: int = 1,
+    limit: int = 50,
+) -> Dict[str, Any]:
     """Retrieves treatment history, past appointments, and radiographs for a patient."""
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    patient = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(patient_id)}))
+    patient = await db.patients.find_one(await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
     if user.get("role") == "patient":
@@ -139,17 +186,23 @@ async def get_patient_history(db: AsyncDatabase, patient_id: str, user: Dict[str
 
     p_id = ObjectId(patient_id)
     related_query = clinic_scope(user, {"$or": [{"patient": p_id}, {"patientId": p_id}]})
-    treatments = await db.treatments.find(related_query).sort("createdAt", -1).to_list(length=100)
-    appointments = await db.appointments.find(related_query).sort("date", -1).to_list(length=100)
-    xrays = await db.xrays.find(related_query).sort("createdAt", -1).to_list(length=100)
+    skip = (page - 1) * limit
+    treatments_total = 0 if user.get("role") == "receptionist" else await db.treatments.count_documents(related_query)
+    appointments_total = await db.appointments.count_documents(related_query)
+    xrays_total = 0 if user.get("role") == "receptionist" else await db.xrays.count_documents(related_query)
+    treatments = [] if user.get("role") == "receptionist" else await db.treatments.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
+    appointments = await db.appointments.find(related_query).sort("date", -1).skip(skip).limit(limit).to_list(length=limit)
+    xrays = [] if user.get("role") == "receptionist" else await db.xrays.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
 
-    # Populate dentist names
+    # Populate dentist names once for the entire history page.
+    dentist_ids = reference_ids([*treatments, *appointments], "dentist", "dentistId")
+    dentists = await load_reference_map(db.users, dentist_ids, clinic_scope(user), {"name": 1, "specialization": 1})
     populated_treatments = []
     for t in treatments:
         doc = serialize_doc(t)
         dentist_id = t.get("dentist") or t.get("dentistId")
         if dentist_id and isinstance(dentist_id, ObjectId):
-            dent = await db.users.find_one(clinic_scope(user, {"_id": dentist_id}), {"name": 1, "specialization": 1})
+            dent = dentists.get(dentist_id)
             if dent:
                 doc["dentist"] = serialize_doc(dent)
         populated_treatments.append(doc)
@@ -159,7 +212,7 @@ async def get_patient_history(db: AsyncDatabase, patient_id: str, user: Dict[str
         doc = serialize_doc(a)
         dentist_id = a.get("dentist") or a.get("dentistId")
         if dentist_id and isinstance(dentist_id, ObjectId):
-            dent = await db.users.find_one(clinic_scope(user, {"_id": dentist_id}), {"name": 1, "specialization": 1})
+            dent = dentists.get(dentist_id)
             if dent:
                 doc["dentist"] = serialize_doc(dent)
         populated_appointments.append(doc)
@@ -167,9 +220,16 @@ async def get_patient_history(db: AsyncDatabase, patient_id: str, user: Dict[str
     return {
         "success": True,
         "data": {
-            "treatments": populated_treatments,
+            "treatments": [] if user.get("role") == "receptionist" else populated_treatments,
             "appointments": populated_appointments,
-            "xrays": [] if user.get("role") == "receptionist" else [serialize_doc(x) for x in xrays]
+            "xrays": [] if user.get("role") == "receptionist" else [serialize_doc(x) for x in xrays],
+            "pagination": {
+                "page": page,
+                "limit": limit,
+                "treatments": {"total": treatments_total, "totalPages": (treatments_total + limit - 1) // limit},
+                "appointments": {"total": appointments_total, "totalPages": (appointments_total + limit - 1) // limit},
+                "xrays": {"total": xrays_total, "totalPages": (xrays_total + limit - 1) // limit},
+            },
         }
     }
 
@@ -194,7 +254,11 @@ async def create_patient(
     last_name = parts[1] if len(parts) > 1 else ""
 
     dentist_obj_id = None
-    if data.assignedDentist:
+    if user.get("role") == "dentist":
+        if not ObjectId.is_valid(user.get("id", "")):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account cannot be assigned to a patient record")
+        dentist_obj_id = ObjectId(user["id"])
+    elif data.assignedDentist:
         if not ObjectId.is_valid(data.assignedDentist):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
         dentist = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(data.assignedDentist), "role": "dentist", "isActive": True}))
@@ -216,6 +280,8 @@ async def create_patient(
         "emergencyContact": data.emergencyContact.model_dump() if data.emergencyContact else {},
         "medicalHistory": data.medicalHistory.notes if data.medicalHistory and data.medicalHistory.notes else "",
         "allergies": data.medicalHistory.allergies if data.medicalHistory else [],
+        "medications": data.medicalHistory.medications if data.medicalHistory else [],
+        "chronicConditions": data.medicalHistory.chronicConditions if data.medicalHistory else [],
         "bloodGroup": data.medicalHistory.bloodGroup if data.medicalHistory else "",
         "registeredBy": ObjectId(user["id"]) if ObjectId.is_valid(user.get("id", "")) else None,
         "assignedDentist": dentist_obj_id,
@@ -254,16 +320,29 @@ async def update_patient(
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    query = build_clinic_filter(user, {"_id": ObjectId(patient_id)})
+    query = await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)})
     patient = await db.patients.find_one(query)
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     update_data = data.model_dump(exclude_unset=True)
     if user.get("role") == "receptionist":
-        receptionist_fields = {"name", "email", "phone", "dateOfBirth", "gender", "address", "emergencyContact"}
+        receptionist_fields = {"name", "email", "phone", "dateOfBirth", "gender", "address", "emergencyContact", "assignedDentist"}
         if set(update_data) - receptionist_fields:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Receptionists can update contact and demographic details only")
+    if "assignedDentist" in update_data:
+        if user.get("role") == "dentist":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dentists cannot reassign patient records")
+        dentist_id = update_data["assignedDentist"]
+        if dentist_id in (None, ""):
+            update_data["assignedDentist"] = None
+        else:
+            if not ObjectId.is_valid(dentist_id):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
+            dentist = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(dentist_id), "role": "dentist", "isActive": True}))
+            if not dentist:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dentist not found")
+            update_data["assignedDentist"] = dentist["_id"]
     if "name" in update_data and update_data["name"]:
         raw_name = update_data["name"].strip()
         parts = raw_name.split(" ", 1)
@@ -273,6 +352,8 @@ async def update_patient(
     medical_history = update_data.get("medicalHistory")
     if isinstance(medical_history, dict):
         update_data["allergies"] = medical_history.get("allergies", patient.get("allergies", []))
+        update_data["medications"] = medical_history.get("medications", patient.get("medications", []))
+        update_data["chronicConditions"] = medical_history.get("chronicConditions", patient.get("chronicConditions", []))
         update_data["bloodGroup"] = medical_history.get("bloodGroup", patient.get("bloodGroup", ""))
         update_data["medicalHistory"] = medical_history.get("notes", "")
 
@@ -311,7 +392,7 @@ async def delete_patient(
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    query = build_clinic_filter(user, {"_id": ObjectId(patient_id)})
+    query = patient_scope(user, {"_id": ObjectId(patient_id)})
     patient = await db.patients.find_one(query)
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
@@ -353,11 +434,13 @@ async def update_medical_history(
     if not ObjectId.is_valid(patient_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    query = build_clinic_filter(user, {"_id": ObjectId(patient_id)})
+    query = await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)})
     updated = await db.patients.find_one_and_update(
         query,
         {"$set": {
             "allergies": data.allergies,
+            "medications": data.medications,
+            "chronicConditions": data.chronicConditions,
             "medicalHistory": data.notes or "",
             "bloodGroup": data.bloodGroup or "",
             "updatedAt": datetime.now(timezone.utc)
@@ -377,4 +460,22 @@ async def update_medical_history(
         ip_address=ip_address
     )
 
+    return {"success": True, "data": serialize_doc(updated)}
+
+
+async def update_emergency_contact(db, patient_id, data, user, ip_address=None):
+    """Save the patient's emergency contact details."""
+    if not ObjectId.is_valid(patient_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
+    updated = await db.patients.find_one_and_update(
+        await clinical_patient_scope(db, user, {"_id": ObjectId(patient_id)}),
+        {"$set": {"emergencyContact": data.model_dump(), "updatedAt": datetime.now(timezone.utc)}},
+        return_document=True,
+    )
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
+    await log_audit_event(
+        db=db, action="UPDATE_PATIENT", entity="Patient", entity_id=patient_id,
+        user=user, details={"action": "updateEmergencyContact"}, ip_address=ip_address,
+    )
     return {"success": True, "data": serialize_doc(updated)}

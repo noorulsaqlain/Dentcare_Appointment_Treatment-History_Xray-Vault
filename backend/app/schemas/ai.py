@@ -1,18 +1,21 @@
-from typing import Optional, List, Union
-from pydantic import BaseModel, Field
+from typing import Annotated, Optional, List, Union, Literal
+from pydantic import Field
+from app.schemas.base import SafeInputModel
 
 
-class SymptomAnalysisRequest(BaseModel):
-    symptoms: str = Field(..., min_length=1)
-    patientAge: Optional[Union[str, int]] = "Adult"
-    medicalHistory: Optional[Union[str, List[str]]] = None
-    patientHistory: Optional[Union[str, List[str]]] = None
-    currentMedications: Optional[Union[str, List[str]]] = None
-    medications: Optional[Union[str, List[str]]] = None
-    teethNumbers: Optional[Union[str, List[int]]] = None
+class SymptomAnalysisRequest(SafeInputModel):
+    symptoms: str = Field(..., min_length=1, max_length=4000)
+    patientAge: Optional[Union[Literal["Adult"], Annotated[int, Field(ge=0, le=130)]]] = "Adult"
+    medicalHistory: Optional[Union[str, List[str]]] = Field(None, max_length=10000)
+    patientHistory: Optional[Union[str, List[str]]] = Field(None, max_length=10000)
+    currentMedications: Optional[Union[str, List[str]]] = Field(None, max_length=100)
+    medications: Optional[Union[str, List[str]]] = Field(None, max_length=100)
+    teethNumbers: Optional[Union[str, List[int]]] = Field(None, max_length=32)
 
 
-class TreatmentSuggestionRequest(BaseModel):
-    condition: str = Field(..., min_length=2)
-    severity: Optional[str] = "moderate"
-    patientAge: Optional[int] = None
+class TreatmentSuggestionRequest(SafeInputModel):
+    condition: str = Field(..., min_length=2, max_length=1000)
+    severity: Optional[str] = Field("moderate", max_length=40)
+    patientAge: Optional[int] = Field(None, ge=0, le=130)
+
+

@@ -1,6 +1,7 @@
 import sys
 import copy
 import re
+import secrets
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 from datetime import datetime, timezone, timedelta
@@ -87,6 +88,24 @@ def create_test_clerk_token(
         "clinicId": clinic_id
     }
     return jwt.encode(payload, private_key_pem, algorithm="RS256")
+
+
+def create_staff_test_headers(user_id: str, role: str) -> dict[str, str]:
+    from app.core.staff_auth import STAFF_COOKIE_NAME
+
+    now = datetime.now(timezone.utc)
+    token = jwt.encode({
+        "sub": user_id,
+        "role": role,
+        "typ": "staff",
+        "iat": now,
+        "exp": now + timedelta(hours=1),
+    }, settings.STAFF_JWT_SECRET, algorithm="HS256")
+    return {
+        "Cookie": f"{STAFF_COOKIE_NAME}={token}",
+        "Origin": "http://localhost:5173",
+        "X-DentCare-Request": "1",
+    }
 
 
 class MockCursor:
@@ -184,6 +203,18 @@ class MockCollection:
                 return False
         return True
 
+    @staticmethod
+    def _project(doc, projection):
+        if not projection:
+            return doc
+        included = {key for key, enabled in projection.items() if enabled and key != "_id"}
+        if included:
+            result = {key: doc[key] for key in included if key in doc}
+            if projection.get("_id", 1) and "_id" in doc:
+                result["_id"] = doc["_id"]
+            return result
+        return {key: value for key, value in doc.items() if projection.get(key, 1) != 0}
+
     async def find_one(self, query=None, projection=None, sort=None):
         if query is None:
             query = {}
@@ -193,16 +224,11 @@ class MockCollection:
             matching.sort(key=lambda item: item.get(key) or "", reverse=direction < 0)
         for d in matching:
             res = copy.deepcopy(d)
-            if projection and "password" in projection and projection["password"] == 0:
-                res.pop("password", None)
-            return res
+            return self._project(res, projection)
         return None
 
     def find(self, query=None, projection=None):
-        matching = [copy.deepcopy(d) for d in self.docs if self._matches(d, query or {})]
-        if projection and "password" in projection and projection["password"] == 0:
-            for item in matching:
-                item.pop("password", None)
+        matching = [self._project(copy.deepcopy(d), projection) for d in self.docs if self._matches(d, query or {})]
         return MockCursor(matching)
 
     async def insert_one(self, doc):
@@ -223,6 +249,9 @@ class MockCollection:
                 if "$inc" in update:
                     for sk, sv in update["$inc"].items():
                         d[sk] = d.get(sk, 0) + sv
+                if "$unset" in update:
+                    for sk in update["$unset"]:
+                        d.pop(sk, None)
                 if "$push" in update:
                     for sk, sv in update["$push"].items():
                         d.setdefault(sk, []).append(copy.deepcopy(sv))
@@ -255,6 +284,9 @@ class MockCollection:
                 if "$inc" in update:
                     for sk, sv in update["$inc"].items():
                         d[sk] = d.get(sk, 0) + sv
+                if "$unset" in update:
+                    for sk in update["$unset"]:
+                        d.pop(sk, None)
                 res = MagicMock()
                 res.modified_count = 1
                 return res
@@ -286,7 +318,7 @@ class MockCollection:
             return len(self.docs)
         return sum(1 for d in self.docs if self._matches(d, query))
 
-    def aggregate(self, pipeline):
+    async def aggregate(self, pipeline):
         counts = {}
         for d in self.docs:
             role = d.get("role", "patient")
@@ -297,6 +329,7 @@ class MockCollection:
 class MockDatabase:
     def __init__(self):
         self.users = MockCollection()
+        self.users_staff = MockCollection()
         self.patients = MockCollection()
         self.appointments = MockCollection()
         self.treatments = MockCollection()
@@ -304,8 +337,11 @@ class MockDatabase:
         self.clinics = MockCollection()
         self.clerk_webhook_events = MockCollection()
         self.xrays = MockCollection()
+        self.xray_files = MockCollection()
         self.invoices = MockCollection()
         self.sequences = MockCollection()
+        self.services = MockCollection()
+        self.notifications = MockCollection()
 
     async def command(self, name):
         assert name == "ping"
@@ -328,6 +364,16 @@ def mock_clerk_jwks(monkeypatch):
     }))
     monkeypatch.setattr(auth_service_module, "update_clerk_public_metadata", AsyncMock())
     monkeypatch.setattr(admin_route_module, "update_clerk_public_metadata", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def isolated_staff_signing_secret(monkeypatch):
+    from app.core.staff_auth import reset_login_attempts
+
+    monkeypatch.setattr(settings, "STAFF_JWT_SECRET", secrets.token_urlsafe(48))
+    reset_login_attempts()
+    yield
+    reset_login_attempts()
 
 
 @pytest_asyncio.fixture
@@ -382,6 +428,13 @@ async def mock_db():
         "createdAt": now,
         "updatedAt": now
     })
+
+    for role, user_id, email in [
+        ("administrator", admin_id, "admin@dentcare.com"),
+        ("dentist", dentist_id, "dentist@dentcare.com"),
+        ("receptionist", receptionist_id, "reception@dentcare.com"),
+    ]:
+        await db.users_staff.insert_one({"_id": user_id, "email": email, "role": role, "isActive": True})
 
     # 4. Patient
     patient_id = ObjectId("60d5ec49f1b2c82e88a44444")
