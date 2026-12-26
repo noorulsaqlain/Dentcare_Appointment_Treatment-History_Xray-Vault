@@ -148,7 +148,7 @@ export const appointmentService = {
     const res = await api.get('/appointments/dentists', { params: { page: 1, limit: 100 } });
     return res.data;
   },
-  getAvailability: async (date, dentistId, duration = 30) => (await api.get('/appointments/availability', { params: { date, dentistId: dentistId || undefined, duration } })).data,
+  getAvailability: async (date, dentistId, duration) => (await api.get('/appointments/availability', { params: { date, dentistId: dentistId || undefined, duration } })).data,
   getById: async (id) => {
     const res = await api.get(`/appointments/${id}`);
     return res.data;
@@ -289,6 +289,9 @@ export const adminService = {
   createService: async (data) => (await api.post('/admin/services', data)).data,
   updateService: async (id, data) => (await api.put(`/admin/services/${id}`, data)).data,
   archiveService: async (id) => (await api.delete(`/admin/services/${id}`)).data,
+  getDoctorSchedules: async () => (await api.get('/admin/doctor-schedules')).data,
+  saveDoctorSchedule: async (id, data) => (await api.put('/admin/doctor-schedules/' + id, data)).data,
+  getClosureImpact: async (date) => (await api.get('/admin/closure-impact', { params: { date } })).data,
   getClinicSettings: async () => (await api.get('/admin/clinic-settings')).data,
   saveClinicSettings: async (data) => (await api.put('/admin/clinic-settings', data)).data,
   exportCsv: async (kind) => (await api.get(`/admin/exports/${kind}.csv`, { responseType: 'blob' })).data,

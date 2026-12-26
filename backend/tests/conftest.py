@@ -179,7 +179,7 @@ class MockCollection:
                 for op, expected in v.items():
                     if op == "$ne" and actual == expected:
                         return False
-                    if op == "$in" and actual not in expected:
+                    if op == "$in" and not (any(item in expected for item in actual) if isinstance(actual, list) else actual in expected):
                         return False
                     if op == "$nin" and actual in expected:
                         return False
@@ -252,6 +252,14 @@ class MockCollection:
                 if "$unset" in update:
                     for sk in update["$unset"]:
                         d.pop(sk, None)
+                if "$addToSet" in update:
+                    for sk, sv in update["$addToSet"].items():
+                        values = d.setdefault(sk, [])
+                        if sv not in values:
+                            values.append(copy.deepcopy(sv))
+                if "$pull" in update:
+                    for sk, sv in update["$pull"].items():
+                        d[sk] = [value for value in d.get(sk, []) if value != sv]
                 if "$push" in update:
                     for sk, sv in update["$push"].items():
                         d.setdefault(sk, []).append(copy.deepcopy(sv))
@@ -287,6 +295,14 @@ class MockCollection:
                 if "$unset" in update:
                     for sk in update["$unset"]:
                         d.pop(sk, None)
+                if "$addToSet" in update:
+                    for key, value in update["$addToSet"].items():
+                        values = d.setdefault(key, [])
+                        if value not in values:
+                            values.append(copy.deepcopy(value))
+                if "$pull" in update:
+                    for key, value in update["$pull"].items():
+                        d[key] = [item for item in d.get(key, []) if item != value]
                 res = MagicMock()
                 res.modified_count = 1
                 return res

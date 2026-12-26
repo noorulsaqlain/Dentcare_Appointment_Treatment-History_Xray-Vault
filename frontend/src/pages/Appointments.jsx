@@ -23,6 +23,8 @@ export default function Appointments({ patientPortal = false }) {
   const [services, setServices] = useState([]);
   const [availableGroups, setAvailableGroups] = useState([]);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
+  const [availabilityReason, setAvailabilityReason] = useState('');
+  const [patientSearch, setPatientSearch] = useState('');
   const [linkedPatient, setLinkedPatient] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -38,7 +40,9 @@ export default function Appointments({ patientPortal = false }) {
   const [confirmTarget, setConfirmTarget] = useState(null);
   const [formError, setFormError] = useState('');
   const [form, setForm] = useState({ patientId: '', dentistId: '', serviceId: '', date: '', startTime: '', endTime: '', type: 'checkup', notes: '' });
-  const serviceDuration = Number(services.find((item) => (item._id || item.id) === form.serviceId)?.durationMinutes || 30);
+  const [slotMinutes, setSlotMinutes] = useState(30);
+  const selectedService = services.find((item) => (item._id || item.id) === form.serviceId);
+  const serviceDuration = Number(selectedService?.durationMinutes || selectedAppointment?.duration || slotMinutes);
 
   const loadAppointments = useCallback(async () => {
     setLoading(true); setError('');
@@ -53,8 +57,8 @@ export default function Appointments({ patientPortal = false }) {
     if (!isModalOpen || !form.date) { setAvailableGroups([]); return undefined; }
     let active = true;
     setAvailabilityLoading(true);
-    appointmentService.getAvailability(form.date, form.dentistId, serviceDuration)
-      .then((response) => { if (active) setAvailableGroups(asList(response)); })
+    appointmentService.getAvailability(form.date, form.dentistId, selectedService?.durationMinutes || selectedAppointment?.duration)
+      .then((response) => { if (active) { setAvailableGroups(asList(response)); if (response.duration) setSlotMinutes(response.duration); setAvailabilityReason(response.reason || ''); } })
       .catch((err) => { if (active) { setAvailableGroups([]); setFormError(getApiErrorMessage(err, 'Available times could not be loaded.')); } })
       .finally(() => { if (active) setAvailabilityLoading(false); });
     return () => { active = false; };
@@ -75,7 +79,19 @@ export default function Appointments({ patientPortal = false }) {
     return () => { mounted = false; };
   }, [isPatient]);
 
+  useEffect(() => {
+    if (!isModalOpen || isPatient || selectedAppointment) return undefined;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      patientService.getAll({ page: 1, limit: 100, search: patientSearch.trim(), status: 'active' })
+        .then(response => { if (active) setPatients(asList(response)); })
+        .catch(err => { if (active) setFormError(getApiErrorMessage(err, 'Patient search failed.')); });
+    }, 260);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [isModalOpen, isPatient, selectedAppointment, patientSearch]);
+
   const openModal = (appointment = null) => {
+    setPatientSearch(''); setAvailabilityReason('');
     setSelectedAppointment(appointment);
     setFormError('');
     if (appointment) setForm({ patientId: appointment.patient?._id || appointment.patientId || '', dentistId: appointment.dentist?._id || appointment.dentistId || '', serviceId: appointment.serviceId || '', date: format(getDay(appointment.date), 'yyyy-MM-dd'), startTime: '', endTime: '', type: appointment.type || 'checkup', notes: appointment.notes || '' });
@@ -109,7 +125,7 @@ export default function Appointments({ patientPortal = false }) {
   const cancelMine = async () => {
     if (!confirmTarget) return;
     setBusyId(confirmTarget._id || confirmTarget.id);
-    try { await appointmentService.cancelMine(confirmTarget._id || confirmTarget.id); toast.success('Appointment cancelled.'); setConfirmTarget(null); await loadAppointments(); }
+    try { await (isPatient ? appointmentService.cancelMine(confirmTarget._id || confirmTarget.id) : appointmentService.updateStatus(confirmTarget._id || confirmTarget.id, 'cancelled')); toast.success('Appointment cancelled.'); setConfirmTarget(null); await loadAppointments(); }
     catch (err) { toast.error(getApiErrorMessage(err, 'The appointment could not be cancelled.')); }
     finally { setBusyId(''); }
   };
@@ -130,7 +146,7 @@ export default function Appointments({ patientPortal = false }) {
     { key: 'date', label: 'Date & time', sortable: false, render: (value, row) => <span className="whitespace-nowrap font-medium">{format(getDay(value), 'MMM d, yyyy')}<span className="mt-1 block text-xs font-normal text-dental-slate">{row.startTime || 'Time TBD'}{row.endTime ? ` – ${row.endTime}` : ''}</span></span> },
     { key: 'type', label: 'Visit type', sortable: false, render: (value, row) => <span>{row.serviceName || String(value || 'checkup').replaceAll('-', ' ')}</span> },
     { key: 'status', label: 'Status', sortable: false, render: (value) => <Badge status={value} /> },
-    { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => { const status = String(row.status || '').toLowerCase(); const id = row._id || row.id; return <div className="flex min-w-[130px] flex-wrap gap-1">{!isPatient && status === 'scheduled' && <><button type="button" className="icon-button h-10 w-10 text-emerald-700" title="Confirm appointment" aria-label="Confirm appointment" disabled={busyId === id} onClick={() => updateStatus(row, 'confirmed')}><Check size={17} /></button><button type="button" className="icon-button h-10 w-10 text-amber-700" title="Mark no-show" aria-label="Mark no-show" disabled={busyId === id} onClick={() => updateStatus(row, 'no-show')}><X size={17} /></button></>}{!isPatient && status === 'confirmed' && <><button type="button" className="icon-button h-10 w-10 text-emerald-700" title="Mark complete" aria-label="Mark complete" disabled={busyId === id} onClick={() => updateStatus(row, 'completed')}><Check size={17} /></button><button type="button" className="icon-button h-10 w-10 text-amber-700" title="Mark no-show" aria-label="Mark no-show" disabled={busyId === id} onClick={() => updateStatus(row, 'no-show')}><X size={17} /></button></>}{isPatient && ['scheduled', 'confirmed'].includes(status) && <><button type="button" className="btn-ghost min-h-10 px-3 text-xs" disabled={busyId === id} onClick={() => openModal(row)}>Reschedule</button><button type="button" className="btn-ghost min-h-10 px-3 text-xs text-rose-700 hover:bg-rose-50" disabled={busyId === id} onClick={() => setConfirmTarget(row)}>Cancel</button></>}{!isPatient && ['scheduled', 'confirmed'].includes(status) && <button type="button" className="btn-ghost min-h-10 px-3 text-xs" onClick={() => openModal(row)} aria-label="Edit appointment">Edit</button>}</div>; } },
+    { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => { const status = String(row.status || '').toLowerCase(); const id = row._id || row.id; return <div className="flex min-w-[130px] flex-wrap gap-1">{!isPatient && status === 'scheduled' && <><button type="button" className="icon-button h-10 w-10 text-emerald-700" title="Confirm appointment" aria-label="Confirm appointment" disabled={busyId === id} onClick={() => updateStatus(row, 'confirmed')}><Check size={17} /></button><button type="button" className="icon-button h-10 w-10 text-amber-700" title="Mark no-show" aria-label="Mark no-show" disabled={busyId === id} onClick={() => updateStatus(row, 'no-show')}><X size={17} /></button></>}{!isPatient && status === 'confirmed' && <><button type="button" className="icon-button h-10 w-10 text-emerald-700" title="Mark complete" aria-label="Mark complete" disabled={busyId === id} onClick={() => updateStatus(row, 'completed')}><Check size={17} /></button><button type="button" className="icon-button h-10 w-10 text-amber-700" title="Mark no-show" aria-label="Mark no-show" disabled={busyId === id} onClick={() => updateStatus(row, 'no-show')}><X size={17} /></button></>}{isPatient && ['scheduled', 'confirmed'].includes(status) && <><button type="button" className="btn-ghost min-h-10 px-3 text-xs" disabled={busyId === id} onClick={() => openModal(row)}>Reschedule</button><button type="button" className="btn-ghost min-h-10 px-3 text-xs text-rose-700 hover:bg-rose-50" disabled={busyId === id} onClick={() => setConfirmTarget(row)}>Cancel</button></>}{!isPatient && ['scheduled', 'confirmed'].includes(status) && <button type="button" className="btn-ghost min-h-10 px-3 text-xs" onClick={() => openModal(row)} aria-label="Edit appointment">Edit</button>}{!isPatient && ['scheduled', 'confirmed'].includes(status) && <button type="button" className="btn-ghost min-h-10 px-3 text-xs text-rose-700" disabled={busyId === id} onClick={() => setConfirmTarget(row)}>Cancel</button>}</div>; } },
   ];
   const weekDays = Array.from({ length: 7 }, (_, index) => addDays(week, index));
 
@@ -144,11 +160,12 @@ export default function Appointments({ patientPortal = false }) {
 
     <Modal isOpen={isModalOpen} onClose={() => !saving && setIsModalOpen(false)} title={isPatient ? selectedAppointment ? 'Reschedule appointment' : 'Request an appointment' : selectedAppointment ? 'Edit appointment' : 'Book an appointment'} size="lg">
       <form onSubmit={saveAppointment} className="space-y-4">
+        {!isPatient && !selectedAppointment && <label className="block"><span className="field-label">Search patients</span><input className="control" type="search" value={patientSearch} onChange={e => { setPatientSearch(e.target.value); setForm(current => ({ ...current, patientId: '' })); }} placeholder="Name, phone or patient number" /></label>}
         {!isPatient && <label><span className="field-label">Patient *</span><select required className="control" disabled={!!selectedAppointment} value={form.patientId} onChange={(e) => setForm((current) => ({ ...current, patientId: e.target.value }))}><option value="">Select patient</option>{patients.map((patient) => <option key={patient._id || patient.id} value={patient._id || patient.id}>{patientName(patient)}{patient.patientNumber ? ` · ${patient.patientNumber}` : ''}</option>)}</select></label>}
         {isPatient && <div className="flex items-center gap-3 rounded-xl bg-dental-porcelain p-3.5"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-dental-mint text-dental-accent"><UserRound size={18} /></span><span><span className="block text-xs text-dental-slate">Request for</span><span className="text-sm font-semibold text-dental-deep">{patientName(linkedPatient)}</span></span></div>}
         <div className="grid gap-4 sm:grid-cols-2"><label><span className="field-label">Dentist {isPatient ? '(optional)' : '*'}</span><select className="control" required={!isPatient} value={form.dentistId} onChange={(e) => setForm((current) => ({ ...current, dentistId: e.target.value, startTime: '', endTime: '' }))}><option value="">{isPatient ? 'Any available dentist' : 'Select a dentist'}</option>{dentists.map((dentist) => <option key={dentist._id || dentist.id} value={dentist._id || dentist.id}>{dentist.name}{dentist.specialization ? ` · ${dentist.specialization}` : ''}</option>)}</select></label>{services.length ? <label><span className="field-label">Service {selectedAppointment && !form.serviceId ? '(legacy appointment)' : '*'}</span><select required={!selectedAppointment || Boolean(selectedAppointment.serviceId)} className="control" disabled={isPatient && !!selectedAppointment} value={form.serviceId} onChange={(e) => setForm((current) => ({ ...current, serviceId: e.target.value, startTime: '', endTime: '' }))}><option value="">No linked service · {selectedAppointment?.type || 'legacy visit'}</option>{services.map((service) => <option key={service._id || service.id} value={service._id || service.id}>{service.name} · {service.durationMinutes} min</option>)}</select></label> : <label><span className="field-label">Visit type *</span><select required className="control capitalize" value={form.type} onChange={(e) => setForm((current) => ({ ...current, type: e.target.value }))}><option value="checkup">Check-up</option><option value="cleaning">Cleaning</option><option value="filling">Filling</option><option value="root-canal">Root canal</option><option value="extraction">Extraction</option><option value="whitening">Whitening</option><option value="orthodontics">Orthodontics</option><option value="other">Other</option></select></label>}</div>
         <label><span className="field-label">Date *</span><input required type="date" min={format(new Date(), 'yyyy-MM-dd')} className="control" value={form.date} onChange={(e) => setForm((current) => ({ ...current, date: e.target.value, startTime: '', endTime: '' }))} /></label>
-        <div className="rounded-2xl border border-dental-border bg-dental-porcelain p-4"><div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold text-dental-deep">Available times <span className="font-normal text-dental-slate">(30 minutes)</span></p>{availabilityLoading && <span className="text-xs text-dental-slate">Loading…</span>}</div>{availableGroups.length ? <div className="mt-3 space-y-4">{availableGroups.map((group) => { const id = group.dentist?._id || group.dentist?.id; return <div key={id}><p className="mb-2 text-xs font-semibold text-dental-slate">Dr. {group.dentist?.name || 'Dentist'}</p><div className="flex flex-wrap gap-2">{group.slots.map((slot) => <button key={`${id}-${slot.startTime}`} type="button" onClick={() => selectSlot(id, slot)} aria-pressed={form.dentistId === id && form.startTime === slot.startTime} className={`min-h-10 rounded-xl border px-3 text-sm font-semibold ${form.dentistId === id && form.startTime === slot.startTime ? 'border-dental-deep bg-dental-deep text-white' : 'border-dental-border bg-white text-dental-deep hover:border-dental-accent'}`}>{slot.startTime}</button>)}</div></div>; })}</div> : !availabilityLoading && <p className="mt-3 text-sm text-dental-slate">No times are available for this date. Choose another date.</p>}</div>
+        <div className="rounded-2xl border border-dental-border bg-dental-porcelain p-4"><div className="flex items-center justify-between gap-3"><p className="text-sm font-semibold text-dental-deep">Available times <span className="font-normal text-dental-slate">({serviceDuration} minutes)</span></p>{availabilityLoading && <span className="text-xs text-dental-slate">Loading…</span>}</div>{availableGroups.length ? <div className="mt-3 space-y-4">{availableGroups.map((group) => { const id = group.dentist?._id || group.dentist?.id; return <div key={id}><p className="mb-2 text-xs font-semibold text-dental-slate">Dr. {group.dentist?.name || 'Dentist'}</p><div className="flex flex-wrap gap-2">{group.slots.map((slot) => <button key={`${id}-${slot.startTime}`} type="button" onClick={() => selectSlot(id, slot)} aria-pressed={form.dentistId === id && form.startTime === slot.startTime} className={`min-h-10 rounded-xl border px-3 text-sm font-semibold ${form.dentistId === id && form.startTime === slot.startTime ? 'border-dental-deep bg-dental-deep text-white' : 'border-dental-border bg-white text-dental-deep hover:border-dental-accent'}`}>{slot.startTime}</button>)}</div></div>; })}</div> : !availabilityLoading && <p className="mt-3 text-sm text-dental-slate">{availabilityReason || 'No times are available for this date. Choose another date.'}</p>}</div>
         {form.startTime && <p className="text-xs text-dental-slate">Selected: {form.startTime}–{form.endTime}{dentists.find((dentist) => (dentist._id || dentist.id) === form.dentistId)?.name ? ` with Dr. ${dentists.find((dentist) => (dentist._id || dentist.id) === form.dentistId).name}` : ''}</p>}
         <label><span className="field-label">Notes</span><textarea rows="3" className="control min-h-24" value={form.notes} onChange={(e) => setForm((current) => ({ ...current, notes: e.target.value }))} placeholder="Share any relevant details for the clinic." /></label>
         {formError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm text-rose-800">{formError}</p>}
@@ -156,6 +173,6 @@ export default function Appointments({ patientPortal = false }) {
       </form>
     </Modal>
 
-    <Modal isOpen={!!confirmTarget} onClose={() => !busyId && setConfirmTarget(null)} title="Cancel this appointment?" size="sm"><div className="space-y-5"><p className="text-sm leading-6 text-dental-slate">Cancel your {confirmTarget?.type || 'dental'} appointment on {confirmTarget ? format(getDay(confirmTarget.date), 'MMMM d, yyyy') : ''}? The clinic will see the released time.</p><div className="flex justify-end gap-3"><button type="button" className="btn-secondary" disabled={!!busyId} onClick={() => setConfirmTarget(null)}>Keep appointment</button><button type="button" className="btn-danger" disabled={!!busyId} onClick={cancelMine}>{busyId ? <LoadingSpinner size="sm" /> : <X size={16} />}Cancel appointment</button></div></div></Modal>
+    <Modal isOpen={!!confirmTarget} onClose={() => !busyId && setConfirmTarget(null)} title="Cancel this appointment?" size="sm"><div className="space-y-5"><p className="text-sm leading-6 text-dental-slate">Cancel {isPatient ? 'your' : 'this'} {confirmTarget?.type || 'dental'} appointment on {confirmTarget ? format(getDay(confirmTarget.date), 'MMMM d, yyyy') : ''}? The clinic will see the released time.</p><div className="flex justify-end gap-3"><button type="button" className="btn-secondary" disabled={!!busyId} onClick={() => setConfirmTarget(null)}>Keep appointment</button><button type="button" className="btn-danger" disabled={!!busyId} onClick={cancelMine}>{busyId ? <LoadingSpinner size="sm" /> : <X size={16} />}Cancel appointment</button></div></div></Modal>
   </div>;
 }

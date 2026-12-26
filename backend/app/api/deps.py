@@ -185,6 +185,8 @@ async def get_current_user(
         patient = await get_linked_patient(db, user)
         if not patient:
             patient = await auth_service.ensure_patient_record(db, user)
+        if patient and patient.get("status") in {"inactive", "archived", "deactivated"}:
+            raise HTTPException(status_code=403, detail="Your patient record is inactive. Contact the clinic.")
         serialized["patientId"] = str(patient.get("_id")) if patient and patient.get("_id") else None
     request.state.auth_type = "patient"
     return serialized

@@ -7,9 +7,10 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.api.deps import require_roles
 from app.database.connection import get_database
 from app.schemas.base import serialize_doc
-from app.schemas.management import ClinicHoursInput, ServiceInput, StaffProfileInput
+from app.schemas.management import ClinicSettingsInput, DoctorScheduleInput, ServiceInput, StaffProfileInput
 from app.services.audit_service import log_audit_event
 from app.services.record_access import clinic_scope
+from app.services.reference_lookup import reference_ids, load_reference_map
 from app.core.staff_auth import hash_staff_password, staff_accounts_from_settings
 
 router = APIRouter(prefix="/admin", tags=["Admin management"], dependencies=[Depends(require_roles("administrator"))])
@@ -70,14 +71,56 @@ async def get_clinic_settings(user: dict = Depends(require_roles("administrator"
 
 
 @router.put("/clinic-settings")
-async def save_clinic_settings(data: ClinicHoursInput, request: Request, user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
+async def save_clinic_settings(data: ClinicSettingsInput, request: Request, user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
     clinic_id = str(user.get("clinicId"))
-    row = await db.clinics.find_one_and_update({"_id": clinic_id}, {"$set": {"weeklyHours": data.weeklyHours, "holidays": data.holidays,
+    row = await db.clinics.find_one_and_update({"_id": clinic_id}, {"$set": {**data.model_dump(exclude_unset=True, exclude_none=True),
         "updatedAt": datetime.now(timezone.utc)}}, upsert=False, return_document=True)
     if not row:
         raise HTTPException(status_code=404, detail="Clinic not found")
-    await log_audit_event(db, "UPDATE_CLINIC_SETTINGS", "Clinic", clinic_id, user, {"holidays": len(data.holidays)}, request.client.host if request.client else None)
+    await log_audit_event(db, "UPDATE_CLINIC_SETTINGS", "Clinic", clinic_id, user, {"fields": sorted(data.model_fields_set)}, request.client.host if request.client else None)
     return {"success": True, "data": serialize_doc(row)}
+
+
+@router.get("/closure-impact")
+async def closure_impact(date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
+    from datetime import timedelta
+    try:
+        start = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date") from None
+    rows = await db.appointments.find(clinic_scope(user, {"date": {"$gte": start, "$lt": start + timedelta(days=1)},
+        "status": {"$in": ["scheduled", "confirmed"]}}),
+        {"startTime": 1, "endTime": 1, "status": 1, "patient": 1, "patientId": 1}).sort("startTime", 1).to_list(length=500)
+    patients = await load_reference_map(db.patients, reference_ids(rows, "patient", "patientId"),
+        clinic_scope(user), {"name": 1, "firstName": 1, "lastName": 1})
+    result = []
+    for row in rows:
+        patient = patients.get(row.get("patient") or row.get("patientId")) or {}
+        name = patient.get("name") or " ".join(filter(None, [patient.get("firstName"), patient.get("lastName")]))
+        result.append({**serialize_doc(row), "patientName": name})
+    return {"success": True, "data": result}
+
+
+@router.get("/doctor-schedules")
+async def list_doctor_schedules(user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
+    rows = await db.users.find(clinic_scope(user, {"role": "dentist", "isActive": True}),
+        {"name": 1, "availability": 1, "leaveDates": 1}).sort("name", 1).to_list(length=500)
+    return {"success": True, "data": [serialize_doc(row) for row in rows]}
+
+
+@router.put("/doctor-schedules/{doctor_id}")
+async def save_doctor_schedule(doctor_id: str, data: DoctorScheduleInput, request: Request,
+    user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
+    if not ObjectId.is_valid(doctor_id):
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    row = await db.users.find_one_and_update(clinic_scope(user, {"_id": ObjectId(doctor_id), "role": "dentist"}),
+        {"$set": {**data.model_dump(), "updatedAt": datetime.now(timezone.utc)}}, return_document=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Doctor not found")
+    await log_audit_event(db, "UPDATE_DOCTOR_SCHEDULE", "User", doctor_id, user,
+        {"fields": ["availability", "leaveDates"]}, request.client.host if request.client else None)
+    return {"success": True, "data": serialize_doc({key: row.get(key) for key in ("_id", "name", "availability", "leaveDates")})}
 
 
 @router.put("/users/{user_id}/profile")

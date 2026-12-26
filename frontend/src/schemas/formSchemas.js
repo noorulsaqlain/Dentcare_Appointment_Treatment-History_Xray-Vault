@@ -75,6 +75,7 @@ const clinicDaySchema = z.object({
   closed: z.boolean().optional(),
   open: timeSchema.optional(),
   close: timeSchema.optional(),
+  breaks: z.array(z.object({ start: timeSchema, end: timeSchema })).max(12).optional(),
 }).superRefine((hours, context) => {
   if (hours.closed) return;
   if (!hours.open || !hours.close) {

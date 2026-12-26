@@ -286,6 +286,8 @@ async def update_patient(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     update_data = data.model_dump(exclude_unset=True)
+    if user.get("role") == "dentist" and "status" in update_data:
+        raise HTTPException(status_code=403, detail="Only administrators can change patient status")
     if "assignedDentist" in update_data:
         if user.get("role") == "dentist":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dentists cannot reassign patient records")
@@ -338,44 +340,17 @@ async def update_patient(
     return {"success": True, "data": res}
 
 
-async def delete_patient(
-    db: AsyncDatabase,
-    patient_id: str,
-    user: Dict[str, Any],
-    ip_address: str = None
-) -> Dict[str, Any]:
-    """Deletes a patient record."""
+async def delete_patient(db, patient_id, user, ip_address=None):
+    """Deactivate a patient without deleting clinical history."""
     if not ObjectId.is_valid(patient_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-
-    query = patient_scope(user, {"_id": ObjectId(patient_id)})
-    patient = await db.patients.find_one(query)
-    if not patient:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
-
-    patient_ref = {"$or": [{"patient": patient["_id"]}, {"patientId": patient["_id"]}]}
-    clinic_id = patient.get("clinicId")
-    dependents = (
-        (db.appointments, clinic_scope(user, patient_ref)),
-        (db.treatments, clinic_scope(user, patient_ref)),
-        (db.xrays, clinic_scope(user, patient_ref)),
-    )
-    if any([await collection.count_documents(dependent_query) for collection, dependent_query in dependents]):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient has related clinical records and cannot be deleted")
-
-    await db.patients.delete_one(query)
-
-    await log_audit_event(
-        db=db,
-        action="DELETE_PATIENT",
-        entity="Patient",
-        entity_id=patient_id,
-        user=user,
-        details={"patientNumber": patient.get("patientNumber")},
-        ip_address=ip_address
-    )
-
-    return {"success": True, "data": {}}
+        raise HTTPException(status_code=404, detail="Patient not found")
+    row = await db.patients.find_one_and_update(patient_scope(user, {"_id": ObjectId(patient_id)}),
+        {"$set": {"status": "inactive", "updatedAt": datetime.now(timezone.utc)}}, return_document=True)
+    if not row:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    await log_audit_event(db, "DEACTIVATE_PATIENT", "Patient", patient_id, user,
+        {"patientNumber": row.get("patientNumber")}, ip_address)
+    return {"success": True, "data": serialize_doc(row)}
 
 
 async def update_medical_history(

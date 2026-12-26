@@ -58,7 +58,7 @@ async def get_dashboard_stats(
     (
         total_patients, total_appointments_today, upcoming_appointments_count, total_dentists,
         total_treatments, completed_treatments, active_treatments, total_xrays,
-        appointments_this_week, appointments_this_month, month_no_shows, month_completed,
+        appointments_this_week, appointments_this_month, month_no_shows, month_completed, pending_requests,
     ) = await asyncio.gather(
         db.patients.count_documents(patient_scope(current_user)),
         db.appointments.count_documents(role_scoped_query(current_user, {
@@ -76,6 +76,7 @@ async def get_dashboard_stats(
         db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range}, ("dentist", "dentistId"))),
         db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range, "status": "no-show"}, ("dentist", "dentistId"))),
         db.appointments.count_documents(role_scoped_query(current_user, {"date": month_range, "status": "completed"}, ("dentist", "dentistId"))),
+        db.appointments.count_documents(role_scoped_query(current_user, {"date": {"$gte": start_of_day}, "status": "scheduled"}, ("dentist", "dentistId"))),
     )
     return {
         "success": True,
@@ -86,6 +87,7 @@ async def get_dashboard_stats(
             "appointmentsThisMonth": appointments_this_month,
             "monthlyNoShowRate": round(100 * month_no_shows / (month_no_shows + month_completed), 1) if month_no_shows + month_completed else None,
             "upcomingAppointmentsCount": upcoming_appointments_count,
+            "pendingRequests": pending_requests,
             "totalDentists": total_dentists,
             "totalTreatments": total_treatments,
             "completedTreatments": completed_treatments,

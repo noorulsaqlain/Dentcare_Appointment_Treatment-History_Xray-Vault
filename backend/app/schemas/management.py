@@ -34,6 +34,28 @@ class ClinicHoursInput(BaseModel):
                         raise ValueError(f"{day} {key} must use HH:mm") from None
                 if hours["close"] <= hours["open"]:
                     raise ValueError(f"{day} close must be after open")
+            breaks = hours.get("breaks", [])
+            if not isinstance(breaks, list) or len(breaks) > 12:
+                raise ValueError(f"{day} breaks must be a list of up to 12 intervals")
+            intervals = []
+            for pause in breaks:
+                if not isinstance(pause, dict):
+                    raise ValueError(f"{day} invalid break")
+                start, end = pause.get("start"), pause.get("end")
+                try:
+                    from datetime import datetime
+                    for clock in (start, end):
+                        if not isinstance(clock, str) or len(clock) != 5:
+                            raise ValueError()
+                        datetime.strptime(clock, "%H:%M")
+                except (ValueError, TypeError):
+                    raise ValueError(f"{day} break times must use HH:mm") from None
+                if hours.get("closed") or not hours["open"] <= start < end <= hours["close"]:
+                    raise ValueError(f"{day} breaks must fall within opening hours")
+                intervals.append((start, end))
+            intervals.sort()
+            if any(left[1] > right[0] for left, right in zip(intervals, intervals[1:])):
+                raise ValueError(f"{day} breaks cannot overlap")
         return value
 
     @field_validator("holidays")
@@ -53,6 +75,37 @@ class ClinicHoursInput(BaseModel):
                 raise ValueError("Holiday dates must be unique")
             seen.add(holiday_date)
         return value
+
+
+class ClinicSettingsInput(ClinicHoursInput):
+    name: Optional[str] = Field(None, min_length=2, max_length=120)
+    address: Optional[str] = Field(None, max_length=500)
+    phone: Optional[str] = Field(None, max_length=40)
+    slotDurationMinutes: Optional[int] = Field(None, ge=5, le=480)
+
+
+class DoctorScheduleInput(BaseModel):
+    availability: dict[str, dict[str, object]]
+    leaveDates: list[str] = Field(default_factory=list, max_length=365)
+
+    @field_validator("availability")
+    @classmethod
+    def validate_availability(cls, value):
+        return ClinicHoursInput(weeklyHours=value).weeklyHours
+
+    @field_validator("leaveDates")
+    @classmethod
+    def validate_leave(cls, value):
+        from datetime import date
+        for item in value:
+            try:
+                if date.fromisoformat(item).isoformat() != item:
+                    raise ValueError()
+            except ValueError:
+                raise ValueError("Leave dates must use YYYY-MM-DD") from None
+        if len(set(value)) != len(value):
+            raise ValueError("Leave dates must be unique")
+        return sorted(value)
 
 
 class StaffProfileInput(BaseModel):

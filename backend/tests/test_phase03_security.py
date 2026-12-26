@@ -286,15 +286,16 @@ async def test_patient_can_only_read_linked_records(async_client, mock_db):
 
 
 @pytest.mark.asyncio
-async def test_patient_delete_is_blocked_when_related_records_exist(async_client, mock_db):
+async def test_patient_deactivation_preserves_related_records(async_client, mock_db):
     patient_id = ObjectId()
     clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
     await mock_db.patients.insert_one({"_id": patient_id, "clinicId": clinic_id, "name": "Retained Patient"})
     await mock_db.treatments.insert_one({"patientId": patient_id, "clinicId": clinic_id})
 
     response = await async_client.delete(f"/api/patients/{patient_id}", headers=auth("administrator"))
-    assert response.status_code == 409
-    assert await mock_db.patients.find_one({"_id": patient_id}) is not None
+    assert response.status_code == 200
+    assert (await mock_db.patients.find_one({"_id": patient_id}))["status"] == "inactive"
+    assert await mock_db.treatments.count_documents({"patientId": patient_id}) == 1
 
 
 @pytest.mark.asyncio

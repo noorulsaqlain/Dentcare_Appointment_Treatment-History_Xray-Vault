@@ -37,7 +37,9 @@ def patient_scope(user: Dict[str, Any], query: Optional[Dict[str, Any]] = None) 
         return {"$and": [scoped, {"_id": {"$exists": False}}]}
 
     dentist_ids: list[Any] = [user_id, ObjectId(user_id)]
-    return {"$and": [scoped, {"assignedDentist": {"$in": dentist_ids}}]}
+    return {"$and": [scoped, {"$or": [
+        {"assignedDentist": {"$in": dentist_ids}}, {"careTeam": {"$in": dentist_ids}}
+    ]}]}
 
 
 def record_id_values(value: Any) -> list[Any]:

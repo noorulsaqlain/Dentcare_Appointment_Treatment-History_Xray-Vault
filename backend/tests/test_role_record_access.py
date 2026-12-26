@@ -6,7 +6,10 @@ from app.services.record_access import get_assigned_patient_ids, patient_scope, 
 def test_patient_scope_limits_dentists_to_assigned_records():
     dentist_id = "60d5ec49f1b2c82e88a67891"
     query = patient_scope({"id": dentist_id, "role": "dentist", "clinicId": "60d5ec49f1b2c82e88a67890"})
-    assert query["$and"][1]["assignedDentist"]["$in"] == [dentist_id, ObjectId(dentist_id)]
+    assert query["$and"][1]["$or"] == [
+        {"assignedDentist": {"$in": [dentist_id, ObjectId(dentist_id)]}},
+        {"careTeam": {"$in": [dentist_id, ObjectId(dentist_id)]}},
+    ]
 
 
 def test_patient_scope_fails_closed_when_clinic_or_dentist_id_is_missing():

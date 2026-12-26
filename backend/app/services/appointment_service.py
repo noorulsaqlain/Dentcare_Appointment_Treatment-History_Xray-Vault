@@ -29,8 +29,9 @@ def _clinic_date(value: str) -> datetime:
     return parsed
 
 
-async def _schedule_for_date(db: AsyncDatabase, user: Dict[str, Any], day: datetime, dentist: Optional[dict] = None):
-    clinic = await db.clinics.find_one({"_id": str(user.get("clinicId"))}) or {}
+async def _schedule_for_date(db: AsyncDatabase, user: Dict[str, Any], day: datetime, dentist: Optional[dict] = None, clinic=None):
+    if clinic is None:
+        clinic = await db.clinics.find_one({"_id": str(user.get("clinicId"))}) or {}
     hours = clinic.get("weeklyHours") or {
         "monday": {"open": "10:00", "close": "18:00"}, "tuesday": {"open": "10:00", "close": "18:00"},
         "wednesday": {"open": "10:00", "close": "18:00"}, "thursday": {"open": "10:00", "close": "18:00"},
@@ -45,7 +46,9 @@ async def _schedule_for_date(db: AsyncDatabase, user: Dict[str, Any], day: datet
     if clinic_hours.get("closed"):
         return None, "The clinic is closed on this date"
     open_time, close_time = clinic_hours.get("open", "10:00"), clinic_hours.get("close", "18:00")
-    doctor_hours = (dentist or {}).get("availability", {}).get(WEEKDAYS[day.weekday()])
+    if date_text in (dentist or {}).get("leaveDates", []):
+        return None, "The selected dentist is on leave"
+    doctor_hours = ((dentist or {}).get("availability") or {}).get(WEEKDAYS[day.weekday()])
     if doctor_hours is not None:
         if doctor_hours.get("closed"):
             return None, "The selected dentist is unavailable on this date"
@@ -53,7 +56,8 @@ async def _schedule_for_date(db: AsyncDatabase, user: Dict[str, Any], day: datet
         close_time = min(close_time, doctor_hours.get("close", close_time))
     if close_time <= open_time:
         return None, "The selected dentist has no availability on this date"
-    return {"open": open_time, "close": close_time}, None
+    breaks = [*clinic_hours.get("breaks", []), *(doctor_hours or {}).get("breaks", [])]
+    return {"open": open_time, "close": close_time, "breaks": breaks}, None
 
 
 async def _validate_clinic_slot(db, user, dentist, day, start_time, end_time):
@@ -66,6 +70,8 @@ async def _validate_clinic_slot(db, user, dentist, day, start_time, end_time):
         raise HTTPException(status_code=400, detail=reason)
     if start_time < schedule["open"] or end_time > schedule["close"]:
         raise HTTPException(status_code=400, detail=f"Choose a time during clinic hours ({schedule['open']}–{schedule['close']})")
+    if any(start_time < pause["end"] and end_time > pause["start"] for pause in schedule["breaks"]):
+        raise HTTPException(status_code=400, detail="The selected time overlaps a clinic or doctor break")
     local_start = datetime.combine(local_day.date(), datetime.strptime(start_time, "%H:%M").time(), tzinfo=_clinic_timezone())
     if local_start <= now_local:
         raise HTTPException(status_code=400, detail="Appointments cannot be booked in the past")
@@ -94,10 +100,13 @@ async def get_dentists(db: AsyncDatabase, user: Dict[str, Any], page: int = 1, l
     }
 
 
-async def get_available_slots(db: AsyncDatabase, user: Dict[str, Any], date_value: str, dentist_id: Optional[str], duration: int):
+async def get_available_slots(db: AsyncDatabase, user: Dict[str, Any], date_value: str, dentist_id: Optional[str], duration: Optional[int]):
+    clinic = await db.clinics.find_one({"_id": str(user.get("clinicId"))}) or {}
+    duration = duration or int(clinic.get("slotDurationMinutes") or 30)
+    interval = int(clinic.get("slotDurationMinutes") or 30)
     day = _clinic_date(date_value)
     if day.date() < datetime.now(_clinic_timezone()).date():
-        return {"success": True, "data": []}
+        return {"success": True, "duration": duration, "data": [], "reason": "Appointments cannot be booked in the past"}
     if dentist_id:
         if not ObjectId.is_valid(dentist_id):
             raise HTTPException(status_code=400, detail="Invalid dentist ID")
@@ -106,14 +115,17 @@ async def get_available_slots(db: AsyncDatabase, user: Dict[str, Any], date_valu
         dentists = await db.users.find(clinic_scope(user, {"_id": ObjectId(user["id"]), "role": "dentist", "isActive": True})).to_list(length=1)
     else:
         dentists = await db.users.find(clinic_scope(user, {"role": "dentist", "isActive": True})).sort("name", 1).to_list(length=100)
-    date_start = datetime.combine(day.date(), datetime.min.time(), tzinfo=day.tzinfo)
+    date_start = datetime.combine(day.date(), datetime.min.time())
     date_end = date_start + timedelta(days=1)
     busy = await db.appointments.find(clinic_scope(user, {"status": {"$in": list(ACTIVE_SLOT_STATUSES)},
                                        "date": {"$gte": date_start, "$lt": date_end}})).to_list(length=1000)
     now = datetime.now(_clinic_timezone())
     results = []
+    unavailable_reasons = set()
     for dentist in dentists:
-        schedule, _ = await _schedule_for_date(db, user, day, dentist)
+        schedule, reason = await _schedule_for_date(db, user, day, dentist, clinic)
+        if reason:
+            unavailable_reasons.add(reason)
         slots = []
         if schedule:
             cursor = datetime.combine(day.date(), datetime.strptime(schedule["open"], "%H:%M").time())
@@ -124,12 +136,14 @@ async def get_available_slots(db: AsyncDatabase, user: Dict[str, Any], date_valu
                 local_start = cursor.replace(tzinfo=_clinic_timezone())
                 conflicts = any(is_same_record_id(row.get("dentist") or row.get("dentistId"), dentist["_id"])
                                 and start < row.get("endTime", "00:00") and end > row.get("startTime", "23:59") for row in busy)
-                if not conflicts and local_start > now:
+                on_break = any(start < pause["end"] and end > pause["start"] for pause in schedule["breaks"])
+                if not conflicts and not on_break and local_start > now:
                     slots.append({"startTime": start, "endTime": end})
-                cursor += timedelta(minutes=30)
+                cursor += timedelta(minutes=interval)
         if slots:
             results.append({"dentist": serialize_doc({"_id": dentist["_id"], "name": dentist.get("name"), "specialization": dentist.get("specialization")}), "slots": slots})
-    return {"success": True, "date": day.date().isoformat(), "duration": duration, "data": results}
+    return {"success": True, "date": day.date().isoformat(), "duration": duration, "data": results,
+        "reason": "; ".join(sorted(unavailable_reasons)) if not results and unavailable_reasons else None}
 
 
 async def get_appointments(
@@ -292,9 +306,11 @@ async def create_appointment(
     clinic_id = user.get("clinicId")
     if not clinic_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Your account is not assigned to a clinic")
-    patient = await db.patients.find_one(clinic_scope(user, {"_id": ObjectId(data.patientId)}))
+    patient = await db.patients.find_one(patient_scope(user, {"_id": ObjectId(data.patientId)}))
     if not patient:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
+    if patient.get("status") in {"inactive", "archived", "deactivated"}:
+        raise HTTPException(status_code=403, detail="This patient record is inactive")
 
     # Resolve dentist
     if user.get("role") == "dentist":
@@ -313,7 +329,11 @@ async def create_appointment(
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No attending dentist available or selected")
 
-    duration = data.duration
+    dentist = await db.users.find_one(clinic_scope(user, {"_id": dentist_id, "role": "dentist", "isActive": True}))
+    if not dentist:
+        raise HTTPException(status_code=404, detail="Dentist not found")
+    clinic = await db.clinics.find_one({"_id": str(clinic_id)}) or {}
+    duration = data.duration if "duration" in data.model_fields_set else int(clinic.get("slotDurationMinutes") or 30)
     service = None
     if data.serviceId:
         if not ObjectId.is_valid(data.serviceId):
@@ -328,7 +348,7 @@ async def create_appointment(
 
     # Parse date to datetime object
     try:
-        parsed_date = datetime.fromisoformat(data.date.replace("Z", "+00:00"))
+        parsed_date = _clinic_date(data.date).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     except ValueError:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid appointment date") from None
 
@@ -372,6 +392,7 @@ async def create_appointment(
     except DuplicateKeyError:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This dentist already has an appointment during that time") from None
     appointment_doc["_id"] = result.inserted_id
+    await db.patients.update_one(clinic_scope(user, {"_id": patient["_id"]}), {"$addToSet": {"careTeam": dentist_id}})
 
     await log_audit_event(
         db=db,
@@ -408,6 +429,10 @@ async def update_appointment(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
     update_fields = data.model_dump(exclude_unset=True)
+    if "status" in update_fields:
+        raise HTTPException(status_code=400, detail="Use the appointment status endpoint to change status")
+    if existing.get("status") not in ACTIVE_SLOT_STATUSES:
+        raise HTTPException(status_code=400, detail="This appointment can no longer be edited")
     if "dentistId" in update_fields and update_fields["dentistId"]:
         if not ObjectId.is_valid(update_fields["dentistId"]):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid dentist ID")
@@ -420,9 +445,9 @@ async def update_appointment(
         update_fields["dentistId"] = dentist["_id"]
     if "date" in update_fields and update_fields["date"]:
         try:
-            update_fields["date"] = datetime.fromisoformat(update_fields["date"].replace("Z", "+00:00"))
-        except Exception:
-            pass
+            update_fields["date"] = _clinic_date(update_fields["date"]).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+        except (ValueError, HTTPException):
+            raise HTTPException(status_code=400, detail="Invalid appointment date") from None
 
     new_dentist = update_fields.get("dentistId") or existing.get("dentistId") or existing.get("dentist")
     if isinstance(new_dentist, str) and ObjectId.is_valid(new_dentist):
@@ -474,6 +499,11 @@ async def update_appointment(
     if not updated:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
 
+    previous_dentist = existing.get("dentist") or existing.get("dentistId")
+    patient_id = existing.get("patient") or existing.get("patientId")
+    if patient_id and previous_dentist and not is_same_record_id(previous_dentist, new_dentist):
+        await db.patients.update_one(clinic_scope(user, {"_id": patient_id}), {"$addToSet": {"careTeam": new_dentist}})
+        await _release_care_team(db, user, existing)
     await log_audit_event(
         db=db,
         action="UPDATE_APPOINTMENT",
@@ -490,6 +520,22 @@ async def update_appointment(
         await notify_appointment_parties(db, updated, patient, "Appointment updated", f"Your appointment is now scheduled for {new_date.date().isoformat()} at {start_time}.")
 
     return {"success": True, "data": serialize_doc(updated)}
+
+
+async def _release_care_team(db, user, appointment):
+    patient_id = appointment.get("patient") or appointment.get("patientId")
+    dentist_id = appointment.get("dentist") or appointment.get("dentistId")
+    if not patient_id or not dentist_id:
+        return
+    remaining = await db.appointments.find_one(clinic_scope(user, {
+        "$and": [
+            {"$or": [{"patient": patient_id}, {"patientId": patient_id}]},
+            {"$or": [{"dentist": dentist_id}, {"dentistId": dentist_id}]},
+            {"status": {"$in": ["scheduled", "confirmed", "completed"]}},
+        ]
+    }))
+    if not remaining:
+        await db.patients.update_one(clinic_scope(user, {"_id": patient_id}), {"$pull": {"careTeam": dentist_id}})
 
 
 async def update_appointment_status(
@@ -521,13 +567,15 @@ async def update_appointment_status(
         update_fields["cancellationReason"] = data.cancellationReason
 
     updated = await db.appointments.find_one_and_update(
-        clinic_scope(user, {"_id": ObjectId(appointment_id)}),
+        clinic_scope(user, {"_id": ObjectId(appointment_id), "status": existing.get("status", "scheduled")}),
         {"$set": update_fields},
         return_document=True
     )
     if not updated:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
+        raise HTTPException(status_code=409, detail="Appointment changed. Refresh and retry.")
 
+    if data.status in {"cancelled", "no-show"}:
+        await _release_care_team(db, user, existing)
     await log_audit_event(
         db=db,
         action="UPDATE_APPOINTMENT_STATUS",
@@ -546,32 +594,6 @@ async def update_appointment_status(
     return {"success": True, "data": serialize_doc(updated)}
 
 
-async def delete_appointment(
-    db: AsyncDatabase,
-    appointment_id: str,
-    user: Dict[str, Any],
-    ip_address: str = None
-) -> Dict[str, Any]:
-    """Deletes an appointment."""
-    if not ObjectId.is_valid(appointment_id):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
-
-    appt = await db.appointments.find_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
-    if not appt:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
-    if user.get("role") == "dentist" and not is_same_record_id(appt.get("dentist") or appt.get("dentistId"), user.get("id")):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Appointment not found")
-
-    await db.appointments.delete_one(clinic_scope(user, {"_id": ObjectId(appointment_id)}))
-
-    await log_audit_event(
-        db=db,
-        action="DELETE_APPOINTMENT",
-        entity="Appointment",
-        entity_id=appointment_id,
-        user=user,
-        details={"startTime": appt.get("startTime")},
-        ip_address=ip_address
-    )
-
-    return {"success": True, "data": {}}
+async def delete_appointment(db, appointment_id, user, ip_address=None):
+    """Cancel an appointment while preserving its history."""
+    return await update_appointment_status(db, appointment_id, AppointmentStatusUpdateSchema(status="cancelled"), user, ip_address)

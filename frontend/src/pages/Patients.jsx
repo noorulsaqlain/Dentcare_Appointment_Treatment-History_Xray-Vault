@@ -88,7 +88,7 @@ export default function Patients() {
       address: { street: form.street.trim(), city: form.city.trim(), state: form.state.trim(), zipCode: form.zipCode.trim() },
       emergencyContact: { name: form.emergencyName.trim(), phone: form.emergencyPhone.trim(), relationship: form.emergencyRelation.trim() },
     };
-    if (!selectedPatient || canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: [], chronicConditions: [] };
+    if (!selectedPatient || canEditMedicalHistory) payload.medicalHistory = { allergies, bloodGroup: form.bloodGroup, notes: form.medicalHistory.trim(), medications: selectedPatient?.medications || [], chronicConditions: selectedPatient?.chronicConditions || [] };
     if (canAssignDentist) payload.assignedDentist = form.assignedDentist || null;
     const validation = patientSchema.safeParse(payload);
     if (!validation.success) { setFormError(firstValidationMessage(validation)); return; }
@@ -104,8 +104,8 @@ export default function Patients() {
   const deletePatient = async () => {
     if (!selectedPatient) return;
     setSaving(true);
-    try { await patientService.delete(selectedPatient._id || selectedPatient.id); toast.success('Patient record deleted.'); setConfirmDelete(false); setSelectedPatient(null); await loadPatients(); }
-    catch (err) { toast.error(getApiErrorMessage(err, 'Patient record could not be deleted.')); }
+    try { await patientService.delete(selectedPatient._id || selectedPatient.id); toast.success('Patient record deactivated.'); setConfirmDelete(false); setSelectedPatient(null); await loadPatients(); }
+    catch (err) { toast.error(getApiErrorMessage(err, 'Patient record could not be deactivated.')); }
     finally { setSaving(false); }
   };
 
@@ -117,7 +117,7 @@ export default function Patients() {
     { key: 'email', label: 'Email', sortable: false },
     { key: 'gender', label: 'Gender', sortable: false, render: (value) => value ? value.charAt(0).toUpperCase() + value.slice(1) : '—' },
     { key: 'createdAt', label: sortHeader('createdAt', 'Registered'), sortable: false, render: dateLabel },
-    { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => <div className="flex items-center gap-1"><button type="button" className="icon-button h-10 w-10" title="View patient" aria-label={`View ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); navigate(`/patients/${row._id || row.id}`); }}><Eye size={17} /></button>{canEditPatient && <button type="button" className="icon-button h-10 w-10 text-dental-accent" title="Edit patient" aria-label={`Edit ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); openForm(row); }}><UserRoundPen size={17} /></button>}{isAdmin && <button type="button" className="icon-button h-10 w-10 text-rose-700 hover:bg-rose-50" title="Delete patient" aria-label={`Delete ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); setSelectedPatient(row); setConfirmDelete(true); }}><Trash2 size={17} /></button>}</div> },
+    { key: 'actions', label: 'Actions', sortable: false, render: (_, row) => <div className="flex items-center gap-1"><button type="button" className="icon-button h-10 w-10" title="View patient" aria-label={`View ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); navigate(`/patients/${row._id || row.id}`); }}><Eye size={17} /></button>{canEditPatient && <button type="button" className="icon-button h-10 w-10 text-dental-accent" title="Edit patient" aria-label={`Edit ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); openForm(row); }}><UserRoundPen size={17} /></button>}{isAdmin && <button type="button" className="icon-button h-10 w-10 text-rose-700 hover:bg-rose-50" title="Deactivate patient" aria-label={`Deactivate ${patientName(row)}`} onClick={(event) => { event.stopPropagation(); setSelectedPatient(row); setConfirmDelete(true); }}><Trash2 size={17} /></button>}</div> },
   ];
 
   return <div className="page-shell animate-fade-in">
@@ -135,6 +135,6 @@ export default function Patients() {
         <div className="flex flex-col-reverse gap-3 border-t border-dental-border pt-4 sm:flex-row sm:justify-end"><button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)} disabled={saving}>Cancel</button><button type="submit" className="btn-primary" disabled={saving}>{saving ? <RotateCw size={16} className="animate-spin" /> : <Plus size={16} />}{selectedPatient ? 'Save changes' : 'Save patient'}</button></div>
       </form>
     </Modal>
-    <DeleteConfirmModal isOpen={confirmDelete} onClose={() => !saving && setConfirmDelete(false)} onConfirm={deletePatient} itemName={patientName(selectedPatient)} isDeleting={saving} title="Delete patient record" />
+    <DeleteConfirmModal isOpen={confirmDelete} onClose={() => !saving && setConfirmDelete(false)} onConfirm={deletePatient} itemName={patientName(selectedPatient)} isDeleting={saving} title="Deactivate patient record" deactivate />
   </div>;
 }

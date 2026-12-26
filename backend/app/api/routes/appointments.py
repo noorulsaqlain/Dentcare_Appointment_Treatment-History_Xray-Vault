@@ -15,7 +15,7 @@ router = APIRouter(prefix="/appointments", tags=["Appointments"])
 
 @router.get("/availability", status_code=status.HTTP_200_OK)
 async def available_slots(date: str = Query(..., min_length=10, max_length=32), dentistId: Optional[str] = Query(None),
-                         duration: int = Query(30, ge=5, le=480), current_user: dict = Depends(get_current_user),
+                         duration: Optional[int] = Query(None, ge=5, le=480), current_user: dict = Depends(get_current_user),
                          db: AsyncDatabase = Depends(get_database)):
     return await appointment_service.get_available_slots(db, current_user, date, dentistId, duration)
 

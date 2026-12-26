@@ -43,7 +43,7 @@ async def list_users(
     order: Literal["asc", "desc"] = Query("desc"),
     db: AsyncDatabase = Depends(get_database)
 ):
-    filter_parts: list[Dict[str, Any]] = [clinic_scope(current_user)]
+    filter_parts: list[Dict[str, Any]] = [clinic_scope(current_user), {"role": {"$in": ["administrator", "admin", "dentist", "patient"]}}]
     if search and search.strip():
         term = re.escape(search.strip())
         filter_parts.append({"$or": [{field: {"$regex": term, "$options": "i"}} for field in ("name", "email", "phone")]})
@@ -110,7 +110,7 @@ async def delete_user(
 
     # Soft delete matching Express
     updated = await db.users.find_one_and_update(
-        clinic_scope(current_user, {"_id": ObjectId(user_id)}),
+        clinic_scope(current_user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "admin", "dentist", "patient"]}}),
         {"$set": {"isActive": False, "status": "deactivated", "updatedAt": datetime.now(timezone.utc)}},
         projection={"password": 0},
         return_document=True
@@ -155,7 +155,7 @@ async def update_user_status(
     if not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     updated = await db.users.find_one_and_update(
-        clinic_scope(current_user, {"_id": ObjectId(user_id)}),
+        clinic_scope(current_user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "admin", "dentist", "patient"]}}),
         {"$set": {"isActive": data.isActive, "status": "active" if data.isActive else "deactivated", "updatedAt": datetime.now(timezone.utc)}},
         projection={"password": 0}, return_document=True
     )
@@ -185,7 +185,7 @@ async def get_user_stats(
     db: AsyncDatabase = Depends(get_database)
 ):
     pipeline = [
-        {"$match": clinic_scope(current_user)},
+        {"$match": {"$and": [clinic_scope(current_user), {"role": {"$in": ["administrator", "admin", "dentist", "patient"]}}]}},
         {"$group": {"_id": "$role", "count": {"$sum": 1}}}
     ]
     cursor = await db.users.aggregate(pipeline)
