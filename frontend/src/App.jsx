@@ -17,14 +17,16 @@ const Treatments = lazy(() => import('./pages/Treatments'));
 const XRayVault = lazy(() => import('./pages/XRayVault'));
 const AdminPanel = lazy(() => import('./pages/AdminPanel'));
 const Profile = lazy(() => import('./pages/Profile'));
+const Billing = lazy(() => import('./pages/Billing'));
 const AIAssistant = lazy(() => import('./pages/AIAssistant'));
 const AuditLog = lazy(() => import('./pages/AuditLog'));
 const NotFound = lazy(() => import('./pages/NotFound'));
 const AccessDenied = lazy(() => import('./pages/NotFound').then((module) => ({ default: module.AccessDenied })));
 
 const withSuspense = (component) => <Suspense fallback={<PageSkeleton />}>{component}</Suspense>;
-const StaffRoles = ['administrator', 'dentist'];
+const StaffRoles = ['administrator', 'dentist', 'receptionist'];
 const ClinicalRoles = ['administrator', 'dentist'];
+const BillingRoles = ['administrator', 'receptionist'];
 
 const routeMetadata = [
   { match: (path) => path === '/', title: 'DentCare | Dental care, clearly connected', description: 'Explore DentCare dental services, meet the care team, and book an appointment.' },
@@ -39,9 +41,11 @@ const routeMetadata = [
   { match: (path) => path.startsWith('/patients'), title: 'Patients | DentCare', description: 'Manage patient profiles and clinic records.' },
   { match: (path) => path.startsWith('/treatments') || path.startsWith('/my-treatments'), title: 'Treatments | DentCare', description: 'Review dental treatment plans and history.' },
   { match: (path) => path.includes('xray'), title: 'X-ray records | DentCare', description: 'Review dental imaging stored with patient records.' },
+  { match: (path) => path.startsWith('/billing') || path.startsWith('/my-invoices'), title: 'Billing | DentCare', description: 'Review invoices and billing records.' },
   { match: (path) => path.startsWith('/profile'), title: 'Profile | DentCare', description: 'Manage your DentCare profile.' },
   { match: (path) => path.startsWith('/admin'), title: 'Administration | DentCare', description: 'Manage clinic workspace settings.' },
   { match: (path) => path === '/doctor', title: 'Doctor workspace | DentCare', description: 'Open your secure DentCare clinical workspace.' },
+  { match: (path) => path === '/reception', title: 'Reception workspace | DentCare', description: 'Open your secure DentCare reception workspace.' },
   { match: (path) => path === '/patient', title: 'Patient workspace | DentCare', description: 'Open your secure DentCare patient workspace.' },
   { match: (path) => path.startsWith('/dashboard'), title: 'Workspace | DentCare', description: 'Open your secure DentCare clinic workspace.' },
 ];
@@ -73,6 +77,7 @@ export default function App() {
         <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
           <Route path="/dashboard" element={withSuspense(<Dashboard />)} />
           <Route path="/doctor" element={<ProtectedRoute roles={['dentist']}>{withSuspense(<Dashboard />)}</ProtectedRoute>} />
+          <Route path="/reception" element={<ProtectedRoute roles={['receptionist']}>{withSuspense(<Dashboard />)}</ProtectedRoute>} />
           <Route element={<ProtectedRoute roles={StaffRoles} />}>
             <Route path="/patients" element={withSuspense(<Patients />)} />
             <Route path="/patients/:id" element={withSuspense(<PatientDetail />)} />
@@ -89,6 +94,8 @@ export default function App() {
           <Route path="/patient" element={<ProtectedRoute roles={['patient']}>{withSuspense(<Dashboard />)}</ProtectedRoute>} />
           <Route path="/my-treatments" element={<ProtectedRoute roles={['patient']}>{withSuspense(<Treatments patientPortal />)}</ProtectedRoute>} />
           <Route path="/my-xrays" element={<ProtectedRoute roles={['patient']}>{withSuspense(<XRayVault patientPortal />)}</ProtectedRoute>} />
+          <Route path="/billing" element={<ProtectedRoute roles={BillingRoles}>{withSuspense(<Billing />)}</ProtectedRoute>} />
+          <Route path="/my-invoices" element={<ProtectedRoute roles={['patient']}>{withSuspense(<Billing patientPortal />)}</ProtectedRoute>} />
           <Route element={<ProtectedRoute roles={['administrator']} />}>
             <Route path="/admin" element={withSuspense(<AdminPanel />)} />
             <Route path="/audit-log" element={withSuspense(<AuditLog />)} />

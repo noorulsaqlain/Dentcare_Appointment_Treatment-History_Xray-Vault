@@ -57,12 +57,16 @@ class Settings(BaseSettings):
     STAFF_ADMIN_EMAIL: str = ""
     STAFF_ADMIN_NAME: str = ""
     STAFF_ADMIN_PASSWORD: str = ""
+    STAFF_RECEPTION_EMAIL: str = ""
+    STAFF_RECEPTION_NAME: str = ""
+    STAFF_RECEPTION_PASSWORD: str = ""
     STAFF_DOCTOR_EMAIL: str = ""
     STAFF_DOCTOR_NAME: str = ""
     STAFF_DOCTOR_PASSWORD: str = ""
     STAFF_DOCTOR_DEGREE: str = "BDS"
     STAFF_DOCTOR_SPECIALIZATION: str = "FCPS (Orthodontics)"
     STAFF_DOCTOR_EXPERIENCE_YEARS: int = 12
+    STAFF_DOCTOR_CONSULTATION_FEE_PKR: int = 3000
     STAFF_DOCTOR_WEEKLY_TIMINGS: str = "Monday-Saturday, 10:00-18:00"
     STAFF_DOCTOR_BIO: str = "Dr. Ayesha Khan provides orthodontic care focused on comfortable, clear treatment plans."
     STAFF_DOCTOR_PHOTO: str = "/images/login-doctor.webp"
@@ -118,6 +122,11 @@ class Settings(BaseSettings):
     @classmethod
     def default_doctor_experience(cls, value):
         return 12 if value is None or str(value).strip() == "" else value
+
+    @field_validator("STAFF_DOCTOR_CONSULTATION_FEE_PKR", mode="before")
+    @classmethod
+    def default_doctor_fee(cls, value):
+        return 3000 if value is None or str(value).strip() == "" else value
 
     @field_validator("CLINIC_TIMEZONE", mode="before")
     @classmethod

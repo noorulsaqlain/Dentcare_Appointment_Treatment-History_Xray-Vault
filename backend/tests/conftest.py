@@ -179,7 +179,7 @@ class MockCollection:
                 for op, expected in v.items():
                     if op == "$ne" and actual == expected:
                         return False
-                    if op == "$in" and not (any(item in expected for item in actual) if isinstance(actual, list) else actual in expected):
+                    if op == "$in" and actual not in expected:
                         return False
                     if op == "$nin" and actual in expected:
                         return False
@@ -252,14 +252,6 @@ class MockCollection:
                 if "$unset" in update:
                     for sk in update["$unset"]:
                         d.pop(sk, None)
-                if "$addToSet" in update:
-                    for sk, sv in update["$addToSet"].items():
-                        values = d.setdefault(sk, [])
-                        if sv not in values:
-                            values.append(copy.deepcopy(sv))
-                if "$pull" in update:
-                    for sk, sv in update["$pull"].items():
-                        d[sk] = [value for value in d.get(sk, []) if value != sv]
                 if "$push" in update:
                     for sk, sv in update["$push"].items():
                         d.setdefault(sk, []).append(copy.deepcopy(sv))
@@ -295,14 +287,6 @@ class MockCollection:
                 if "$unset" in update:
                     for sk in update["$unset"]:
                         d.pop(sk, None)
-                if "$addToSet" in update:
-                    for key, value in update["$addToSet"].items():
-                        values = d.setdefault(key, [])
-                        if value not in values:
-                            values.append(copy.deepcopy(value))
-                if "$pull" in update:
-                    for key, value in update["$pull"].items():
-                        d[key] = [item for item in d.get(key, []) if item != value]
                 res = MagicMock()
                 res.modified_count = 1
                 return res
@@ -354,6 +338,7 @@ class MockDatabase:
         self.clerk_webhook_events = MockCollection()
         self.xrays = MockCollection()
         self.xray_files = MockCollection()
+        self.invoices = MockCollection()
         self.sequences = MockCollection()
         self.services = MockCollection()
         self.notifications = MockCollection()
@@ -429,9 +414,25 @@ async def mock_db():
         "updatedAt": now
     })
 
+    # 3. Receptionist
+    receptionist_id = ObjectId("60d5ec49f1b2c82e88a33333")
+    await db.users.insert_one({
+        "_id": receptionist_id,
+        "clerkId": "user_reception_123",
+        "name": "Rachel Receptionist",
+        "email": "reception@dentcare.com",
+        "role": "receptionist",
+        "clinicId": clinic_id,
+        "isActive": True,
+        "status": "active",
+        "createdAt": now,
+        "updatedAt": now
+    })
+
     for role, user_id, email in [
         ("administrator", admin_id, "admin@dentcare.com"),
         ("dentist", dentist_id, "dentist@dentcare.com"),
+        ("receptionist", receptionist_id, "reception@dentcare.com"),
     ]:
         await db.users_staff.insert_one({"_id": user_id, "email": email, "role": role, "isActive": True})
 

@@ -8,9 +8,9 @@ import { Avatar } from '../components/common';
 
 const labels = {
   dashboard: 'Dashboard', patients: 'Patients', appointments: 'Appointments', treatments: 'Treatments',
-  'xray-vault': 'X-Ray Vault', 'ai-assistant': 'AI Assistant', admin: 'Users',
+  'xray-vault': 'X-Ray Vault', billing: 'Billing', 'ai-assistant': 'AI Assistant', admin: 'Users',
   'audit-log': 'Audit Log', profile: 'Profile', 'my-appointments': 'My Appointments',
-  'my-treatments': 'My Treatments', 'my-xrays': 'My X-Rays',
+  'my-treatments': 'My Treatments', 'my-xrays': 'My X-Rays', 'my-invoices': 'My Invoices',
 };
 const list = (response) => {
   const data = response?.data?.data ?? response?.data ?? response;

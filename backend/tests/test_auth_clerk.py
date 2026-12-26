@@ -88,8 +88,24 @@ async def test_suspended_account_blocked_403(async_client):
 
 
 # 3. RBAC ROLE PERMISSIONS & PRIVILEGE ESCALATION
+@pytest.mark.asyncio
+async def test_receptionist_cannot_read_treatments_403(async_client):
+    """Treatment records are clinical data and remain unavailable to receptionists."""
+    token = create_test_clerk_token(sub="user_reception_123")
+    resp = await async_client.get("/api/treatments", headers={"Authorization": f"Bearer {token}"})
+    assert resp.status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_receptionist_cannot_create_treatments_403(async_client):
+    """Treatment records remain write-restricted to administrators and dentists."""
+    token = create_test_clerk_token(sub="user_reception_123")
+    resp = await async_client.post(
+        "/api/treatments",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"patientId": "60d5ec49f1b2c82e88a67890", "treatmentType": "Cleaning", "diagnosis": "Preventive visit"},
+    )
+    assert resp.status_code == 403
 
 
 @pytest.mark.asyncio

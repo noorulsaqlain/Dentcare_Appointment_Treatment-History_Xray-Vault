@@ -215,7 +215,7 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
         return linked
 
     email = str(user.get("email") or "").strip().lower()
-    if email and user.get("emailVerified") is True:
+    if email:
         match = await db.patients.find_one({
             **clinic_filter,
             "email": {"$regex": f"^{re.escape(email)}$", "$options": "i"},

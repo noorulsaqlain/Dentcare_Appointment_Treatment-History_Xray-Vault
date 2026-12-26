@@ -15,7 +15,7 @@ router = APIRouter(prefix="/appointments", tags=["Appointments"])
 
 @router.get("/availability", status_code=status.HTTP_200_OK)
 async def available_slots(date: str = Query(..., min_length=10, max_length=32), dentistId: Optional[str] = Query(None),
-                         duration: Optional[int] = Query(None, ge=5, le=480), current_user: dict = Depends(get_current_user),
+                         duration: int = Query(30, ge=5, le=480), current_user: dict = Depends(get_current_user),
                          db: AsyncDatabase = Depends(get_database)):
     return await appointment_service.get_available_slots(db, current_user, date, dentistId, duration)
 
@@ -86,7 +86,7 @@ async def create_appointment(
         if not linked_patient or not is_same_record_id(data.patientId, linked_patient.get("_id")):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient record not found")
         data = data.model_copy(update={"patientId": str(linked_patient["_id"])})
-    elif current_user.get("role") not in {"administrator", "dentist"}:
+    elif current_user.get("role") not in {"administrator", "dentist", "receptionist"}:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to book appointments")
     ip_address = request.client.host if request.client else None
     return await appointment_service.create_appointment(db, data, current_user, ip_address)
@@ -106,7 +106,7 @@ async def update_appointment(
     appointment_id: str,
     data: AppointmentUpdateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("administrator", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -133,7 +133,7 @@ async def reschedule_own_appointment(appointment_id: str, data: RescheduleInput,
 
 @router.put("/{appointment_id}/check-in", status_code=status.HTTP_200_OK)
 async def set_check_in(appointment_id: str, data: CheckInInput, request: Request,
-                       current_user: dict = Depends(require_roles("administrator")),
+                       current_user: dict = Depends(require_roles("administrator", "receptionist")),
                        db: AsyncDatabase = Depends(get_database)):
     if not ObjectId.is_valid(appointment_id):
         raise HTTPException(status_code=404, detail="Appointment not found")
@@ -157,7 +157,7 @@ async def update_status(
     appointment_id: str,
     data: AppointmentStatusUpdateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("administrator", "dentist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None

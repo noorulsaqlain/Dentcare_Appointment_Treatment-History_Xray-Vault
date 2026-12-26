@@ -96,21 +96,20 @@ async def test_invalid_staff_login_is_generic_and_rate_limited(async_client):
 
 @pytest.mark.asyncio
 async def test_staff_role_guard_rejects_wrong_workspace(async_client, mock_db):
-    from bson import ObjectId
-    legacy_id = ObjectId()
-    email = f"legacy-{secrets.token_hex(6)}@example.com"
+    user = await mock_db.users.find_one({"role": "receptionist"})
     password = temporary_password()
-    await mock_db.users.insert_one({"_id": legacy_id, "email": email, "role": "receptionist", "isActive": True})
-    await mock_db.users_staff.insert_one({"_id": legacy_id, "email": email, "role": "receptionist",
-        "passwordHash": hash_staff_password(password).decode("utf-8"), "isActive": True})
-    response = await async_client.post("/api/auth/staff/login", json={"email": email, "password": password})
-    assert response.status_code == 401
-    now = datetime.now(timezone.utc)
-    token = jwt.encode({"sub": str(legacy_id), "role": "receptionist", "typ": "staff",
-        "iat": now, "exp": now + timedelta(hours=1)}, settings.STAFF_JWT_SECRET, algorithm="HS256")
-    response = await async_client.get("/api/auth/me", headers={"Origin": "http://localhost:5173",
-        "X-DentCare-Request": "1", "Cookie": f"{STAFF_COOKIE_NAME}={token}"})
-    assert response.status_code == 401
+    email = f"reception-{secrets.token_hex(6)}@example.com"
+    await mock_db.users.update_one({"_id": user["_id"]}, {"$set": {"email": email}})
+    await mock_db.users_staff.insert_one({
+        "_id": user["_id"], "email": email, "role": "receptionist",
+        "passwordHash": hash_staff_password(password).decode("utf-8"), "isActive": True,
+    })
+    await async_client.post("/api/auth/staff/login", json={"email": email, "password": password})
+    response = await async_client.get(
+        "/api/admin/users",
+        headers={"Origin": "http://localhost:5173", "X-DentCare-Request": "1"},
+    )
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -159,12 +158,16 @@ async def test_staff_seed_is_idempotent_and_migrates_legacy_profiles(mock_db, mo
         "STAFF_ADMIN_EMAIL": f"admin-{secrets.token_hex(6)}@example.com",
         "STAFF_ADMIN_NAME": "Clinic Admin",
         "STAFF_ADMIN_PASSWORD": temporary_password(),
+        "STAFF_RECEPTION_EMAIL": f"reception-{secrets.token_hex(6)}@example.com",
+        "STAFF_RECEPTION_NAME": "Clinic Reception",
+        "STAFF_RECEPTION_PASSWORD": temporary_password(),
         "STAFF_DOCTOR_EMAIL": f"doctor-{secrets.token_hex(6)}@example.com",
         "STAFF_DOCTOR_NAME": "Dr. Clinic Dentist",
         "STAFF_DOCTOR_PASSWORD": temporary_password(),
         "STAFF_DOCTOR_DEGREE": "BDS",
         "STAFF_DOCTOR_SPECIALIZATION": "Orthodontics",
         "STAFF_DOCTOR_EXPERIENCE_YEARS": 12,
+        "STAFF_DOCTOR_CONSULTATION_FEE_PKR": 3000,
         "STAFF_DOCTOR_WEEKLY_TIMINGS": "Weekdays, clinic hours",
         "STAFF_DOCTOR_BIO": "Configured clinic profile.",
         "STAFF_DOCTOR_PHOTO": "/images/login-doctor.webp",
@@ -174,11 +177,12 @@ async def test_staff_seed_is_idempotent_and_migrates_legacy_profiles(mock_db, mo
     await seed_staff_accounts(mock_db)
     await seed_staff_accounts(mock_db)
     staff = await mock_db.users_staff.find({}).to_list(length=None)
-    assert {item["role"] for item in staff} == {"administrator", "dentist"}
-    assert len(staff) == 2
+    assert {item["role"] for item in staff} == {"administrator", "receptionist", "dentist"}
+    assert len(staff) == 3
     doctor = await mock_db.users.find_one({"email": roles["STAFF_DOCTOR_EMAIL"]})
     assert doctor["degree"] == "BDS"
     assert doctor["experienceYears"] == 12
+    assert doctor["consultationFeePKR"] == 3000
     assert "clerkId" not in doctor
     inactive_legacy = await mock_db.users.find_one({"email": "legacy@dentcare.com"})
     assert inactive_legacy["role"] == "legacy_staff"

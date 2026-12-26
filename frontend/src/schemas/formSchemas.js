@@ -60,6 +60,7 @@ export const staffProfileSchema = z.object({
   specialization: z.string().max(120, 'Specialization must be 120 characters or fewer.'),
   degree: z.string().max(80, 'Degree must be 80 characters or fewer.'),
   experienceYears: z.number().int().min(0).max(70),
+  consultationFeePKR: z.number().min(0).max(10000000),
   bio: z.string().max(2000, 'Bio must be 2000 characters or fewer.'),
 });
 
@@ -67,6 +68,7 @@ export const clinicServiceSchema = z.object({
   name: z.string().min(2, 'Service name must contain at least 2 characters.').max(120, 'Service name must be 120 characters or fewer.'),
   description: z.string().max(2000, 'Description must be 2000 characters or fewer.'),
   durationMinutes: z.number().int('Duration must be a whole number of minutes.').min(5).max(480),
+  price: z.number().finite().min(0).max(10000000),
   isActive: z.boolean(),
 });
 
@@ -75,7 +77,6 @@ const clinicDaySchema = z.object({
   closed: z.boolean().optional(),
   open: timeSchema.optional(),
   close: timeSchema.optional(),
-  breaks: z.array(z.object({ start: timeSchema, end: timeSchema })).max(12).optional(),
 }).superRefine((hours, context) => {
   if (hours.closed) return;
   if (!hours.open || !hours.close) {
@@ -120,8 +121,41 @@ export const treatmentSchema = z.object({
     duration: z.string().min(1).max(80),
     instructions: z.string().max(1000).optional(),
   })).max(50),
+  cost: z.object({
+    treatmentCost: z.number().min(0).max(10000000),
+    discount: z.number().min(0).max(10000000),
+    insuranceCovered: z.number().min(0).max(10000000),
+    finalAmount: z.number().min(0).max(10000000),
+    paymentStatus: z.enum(['pending', 'partial', 'paid']),
+  }),
   status: z.enum(['planned', 'in-progress', 'completed']),
   notes: z.string().max(5000),
+});
+
+export const invoiceSchema = z.object({
+  patientId: z.string().min(24).max(64),
+  items: z.array(z.object({
+    treatmentId: z.string().max(64).optional(),
+    description: z.string().min(1).max(240),
+    unitPrice: z.number().finite().min(0),
+    quantity: z.number().int().min(1),
+    total: z.number().finite().min(0),
+  })).min(1).max(100),
+  subtotal: z.number().finite().min(0),
+  tax: z.number().finite().min(0),
+  discount: z.number().finite().min(0),
+  total: z.number().finite().min(0),
+  dueDate: z.string().max(32).optional(),
+  notes: z.string().max(2000).optional(),
+}).superRefine((invoice, context) => {
+  if (invoice.discount > invoice.subtotal + invoice.tax) context.addIssue({ code: 'custom', path: ['discount'], message: 'Discount cannot exceed the subtotal and tax.' });
+});
+
+export const paymentSchema = z.object({
+  amount: z.number().finite().gt(0, 'Payment amount must be greater than zero.'),
+  method: z.enum(['cash', 'card', 'insurance', 'bank_transfer', 'other']),
+  notes: z.string().max(1000).optional(),
+  date: z.string().max(32).optional(),
 });
 
 export const xrayMetadataSchema = z.object({

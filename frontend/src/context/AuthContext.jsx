@@ -1,10 +1,9 @@
 import React, { createContext, useState, useEffect, useContext, useCallback, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
 import { useUser, useAuth as useClerkAuth, useClerk } from '@clerk/clerk-react';
 import { authService, getApiErrorMessage, setAuthTokenGetter } from '../services/api';
 
 const AuthContext = createContext();
-const VALID_ROLES = new Set(['patient', 'dentist', 'administrator', 'admin']);
+const VALID_ROLES = new Set(['patient', 'dentist', 'receptionist', 'administrator', 'admin']);
 const normalizeRole = (role) => {
   const normalized = String(role || 'patient').trim().toLowerCase();
   return normalized === 'admin' ? 'administrator' : normalized;
@@ -18,8 +17,6 @@ const unwrapProfile = (response) => {
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
-  const { pathname } = useLocation();
-  const publicLanding = pathname === '/' || pathname === '/register';
   const { isLoaded: isClerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { getToken } = useClerkAuth();
   const clerk = useClerk();
@@ -45,6 +42,7 @@ export const AuthProvider = ({ children }) => {
 
   // Resolve the signed-in Clerk identity to its authoritative clinic role.
   const fetchDbProfile = useCallback(async () => {
+    if (!isClerkLoaded) return;
     if (isSignedIn && !clerkUser) {
       setDbUser(null);
       setProfileError('');
@@ -132,18 +130,9 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
-    // Staff sessions can be resolved even while Clerk is still loading.
-    fetchingRef.current = false;
-    if (publicLanding && !isSignedIn) {
-      setProfileLoading(false);
-      return undefined;
-    }
+    if (!isClerkLoaded) return;
     fetchDbProfile();
-    return () => {
-      profileRequestRef.current += 1;
-      fetchingRef.current = false;
-    };
-  }, [isClerkLoaded, isSignedIn, clerkUser?.id, fetchDbProfile, publicLanding]);
+  }, [isClerkLoaded, isSignedIn, clerkUser?.id, fetchDbProfile]);
 
   const logout = useCallback(async () => {
     setDbUser(null);
@@ -165,8 +154,8 @@ export const AuthProvider = ({ children }) => {
     return updated;
   };
 
-  const loading = profileLoading;
-  const isAuthenticated = !!dbUser;
+  const loading = !isClerkLoaded || profileLoading;
+  const isAuthenticated = isClerkLoaded && !!dbUser;
   const normalizedRole = normalizeRole(dbUser?.role);
 
   const value = {

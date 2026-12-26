@@ -11,7 +11,7 @@ const featureIcons = [Smile, CircleDot, Layers3, Stethoscope, Wrench, Sparkles];
 const steps = [
   ['Sign in', 'Open your DentCare patient account.'],
   ['Manage appointments', 'View upcoming visits and manage your bookings.'],
-  ['Review your records', 'Access your treatment history and X-rays.'],
+  ['Review your records', 'Access your treatment history, X-rays and invoices.'],
 ];
 
 function Brand() {

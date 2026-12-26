@@ -159,7 +159,7 @@ async def create_treatment(
     user: Dict[str, Any],
     ip_address: str = None
 ) -> Dict[str, Any]:
-    """Creates a treatment record with tooth numbering validation."""
+    """Creates a treatment record with tooth numbering validation and cost calculation."""
     if not ObjectId.is_valid(data.patientId):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid patient ID")
 
@@ -185,6 +185,12 @@ async def create_treatment(
         if not dentist:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No attending dentist available or selected")
         dentist_id = dentist["_id"]
+
+    # Calculate final cost
+    cost_dict = data.cost.model_dump() if data.cost else {
+        "treatmentCost": 0.0, "discount": 0.0, "insuranceCovered": 0.0, "finalAmount": 0.0, "paymentStatus": "pending"
+    }
+    cost_amount = cost_dict.get("finalAmount", 0.0) or cost_dict.get("treatmentCost", 0.0)
 
     if data.appointmentId and not ObjectId.is_valid(data.appointmentId):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid appointment ID")
@@ -216,6 +222,8 @@ async def create_treatment(
         "teeth": [t.model_dump() for t in data.teeth],
         "medications": [{"name": p.medication, "dosage": p.dosage, "duration": p.duration} for p in data.prescriptions],
         "prescriptions": [p.model_dump() for p in data.prescriptions],
+        "cost": cost_amount,
+        "costDetails": cost_dict,
         "status": data.status,
         "notes": data.notes or "",
         "createdAt": now,

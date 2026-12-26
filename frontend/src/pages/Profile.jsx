@@ -7,7 +7,7 @@ import { getApiErrorMessage, patientService } from '../services/api';
 import { Avatar } from '../components/common';
 import { firstValidationMessage, medicalHistorySchema, profileSchema } from '../schemas/formSchemas';
 
-const roleName = (role) => ({ administrator: 'Admin', admin: 'Admin', dentist: 'Doctor', patient: 'Patient' }[role] || 'Clinic member');
+const roleName = (role) => ({ administrator: 'Admin', admin: 'Admin', dentist: 'Doctor', receptionist: 'Receptionist', patient: 'Patient' }[role] || 'Clinic member');
 
 export default function Profile() {
   const { user, clerkUser, updateProfile } = useAuth();

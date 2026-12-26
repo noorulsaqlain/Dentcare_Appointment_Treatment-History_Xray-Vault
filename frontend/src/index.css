@@ -137,3 +137,13 @@
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+@media print {
+  body.print-receipt * { visibility: hidden !important; }
+  body.print-receipt #invoice-receipt,
+  body.print-receipt #invoice-receipt * { visibility: visible !important; }
+  body.print-receipt #invoice-receipt { position: fixed; inset: 0; width: 100%; overflow: visible; padding: 24px; background: var(--dc-white); color: var(--dc-ink); }
+  body.print-receipt #invoice-receipt .eyebrow { color: var(--dc-accent); }
+  body.print-receipt #invoice-receipt .table-wrap { overflow: visible; border-radius: 0; }
+  body.print-receipt #invoice-receipt button { display: none !important; }
+}

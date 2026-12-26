@@ -179,14 +179,10 @@ async def get_current_user(
     serialized["role"] = normalize_role(serialized.get("role"))
     if serialized["role"] in STAFF_ROLES:
         raise HTTPException(status_code=403, detail="Staff accounts must use the DentCare staff sign-in form")
-    if serialized["role"] != "patient":
-        raise HTTPException(status_code=403, detail="This account has no supported role")
     if serialized["role"] == "patient":
         patient = await get_linked_patient(db, user)
         if not patient:
             patient = await auth_service.ensure_patient_record(db, user)
-        if patient and patient.get("status") in {"inactive", "archived", "deactivated"}:
-            raise HTTPException(status_code=403, detail="Your patient record is inactive. Contact the clinic.")
         serialized["patientId"] = str(patient.get("_id")) if patient and patient.get("_id") else None
     request.state.auth_type = "patient"
     return serialized
@@ -195,7 +191,7 @@ async def get_current_user(
 def require_roles(*allowed_roles: str) -> Callable:
     """
     Enforces RBAC role checks with Option A roles.
-    Allowed roles: 'administrator', 'dentist', 'patient'
+    Allowed roles: 'administrator', 'dentist', 'receptionist', 'patient'
     (Also accepts 'admin' as an alias for 'administrator').
 
     Returns 403: 'User role <role> is not authorized to access this route'

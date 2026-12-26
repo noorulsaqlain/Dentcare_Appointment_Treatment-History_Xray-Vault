@@ -4,7 +4,7 @@ from app.schemas.base import MongoBaseSchema, SafeInputModel
 
 
 # Option A Role Definitions
-UserRole = Literal["administrator", "dentist", "patient"]
+UserRole = Literal["administrator", "dentist", "receptionist", "patient"]
 
 
 class UserRegisterSchema(SafeInputModel):

@@ -53,7 +53,7 @@ async def staff_login(
         or not password_ok
         or not user
         or identity.get("role") != user.get("role")
-        or identity.get("role") not in {"administrator", "dentist"}
+        or identity.get("role") not in {"administrator", "dentist", "receptionist"}
         or not user.get("isActive", True)
         or user.get("status") in {"suspended", "deactivated"}
     ):
@@ -91,7 +91,7 @@ async def get_me(
     client_ip = request.client.host if request.client else None
     user_agent = request.headers.get("user-agent")
     selected_role = request.headers.get("x-dentcare-selected-role", "").strip().lower()
-    if selected_role not in {"patient", "dentist", "administrator", "admin"}:
+    if selected_role not in {"patient", "dentist", "receptionist", "administrator", "admin"}:
         selected_role = None
     try:
         user = await auth_service.record_login(

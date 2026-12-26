@@ -41,6 +41,12 @@ services:
         sync: false
       - key: STAFF_ADMIN_PASSWORD
         sync: false
+      - key: STAFF_RECEPTION_EMAIL
+        sync: false
+      - key: STAFF_RECEPTION_NAME
+        sync: false
+      - key: STAFF_RECEPTION_PASSWORD
+        sync: false
       - key: STAFF_DOCTOR_EMAIL
         sync: false
       - key: STAFF_DOCTOR_NAME
@@ -53,6 +59,8 @@ services:
         value: FCPS (Orthodontics)
       - key: STAFF_DOCTOR_EXPERIENCE_YEARS
         value: "12"
+      - key: STAFF_DOCTOR_CONSULTATION_FEE_PKR
+        value: "3000"
       - key: STAFF_DOCTOR_WEEKLY_TIMINGS
         value: Monday-Saturday, 10:00-18:00
       - key: STAFF_DOCTOR_BIO

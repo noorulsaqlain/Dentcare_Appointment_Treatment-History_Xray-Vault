@@ -29,6 +29,7 @@ from app.api.routes import (
     dashboard,
     admin,
     xrays,
+    invoices,
     audit,
     webhooks,
     notifications,
@@ -117,6 +118,7 @@ app.include_router(ai.router, prefix=settings.API_V1_PREFIX)
 app.include_router(dashboard.router, prefix=settings.API_V1_PREFIX)
 app.include_router(admin.router, prefix=settings.API_V1_PREFIX)
 app.include_router(xrays.router, prefix=settings.API_V1_PREFIX)
+app.include_router(invoices.router, prefix=settings.API_V1_PREFIX)
 app.include_router(audit.router, prefix=settings.API_V1_PREFIX)
 app.include_router(webhooks.router, prefix=settings.API_V1_PREFIX)
 app.include_router(notifications.router, prefix=settings.API_V1_PREFIX)
