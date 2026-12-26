@@ -84,7 +84,7 @@ async def list_patients(
 async def create_patient(
     data: PatientCreateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None
@@ -116,7 +116,7 @@ async def update_patient(
     patient_id: str,
     data: PatientUpdateSchema,
     request: Request,
-    current_user: dict = Depends(require_roles("administrator", "dentist", "receptionist")),
+    current_user: dict = Depends(require_roles("administrator", "dentist")),
     db: AsyncDatabase = Depends(get_database)
 ):
     ip_address = request.client.host if request.client else None

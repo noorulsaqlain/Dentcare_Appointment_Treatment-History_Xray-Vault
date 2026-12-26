@@ -21,7 +21,7 @@ DEFAULT_HOURS = {
 
 
 @router.get("/services")
-async def list_services(user: dict = Depends(require_roles("administrator", "dentist", "receptionist")), db: AsyncDatabase = Depends(get_database), active: bool | None = Query(None)):
+async def list_services(user: dict = Depends(require_roles("administrator", "dentist")), db: AsyncDatabase = Depends(get_database), active: bool | None = Query(None)):
     query = clinic_scope(user)
     if active is not None:
         query["isActive"] = active
@@ -84,7 +84,7 @@ async def save_clinic_settings(data: ClinicHoursInput, request: Request, user: d
 async def update_staff_profile(user_id: str, data: StaffProfileInput, request: Request, user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
     if not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=404, detail="Staff profile not found")
-    staff = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "dentist", "receptionist"]}}))
+    staff = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "dentist"]}}))
     if not staff:
         raise HTTPException(status_code=404, detail="Staff profile not found")
     patch = {key: value for key, value in data.model_dump(exclude_unset=True).items() if value is not None}
@@ -103,7 +103,7 @@ async def update_staff_profile(user_id: str, data: StaffProfileInput, request: R
 async def reset_staff_password(user_id: str, request: Request, user: dict = Depends(require_roles("administrator")), db: AsyncDatabase = Depends(get_database)):
     if not ObjectId.is_valid(user_id):
         raise HTTPException(status_code=404, detail="Staff account not found")
-    profile = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "dentist", "receptionist"]}}))
+    profile = await db.users.find_one(clinic_scope(user, {"_id": ObjectId(user_id), "role": {"$in": ["administrator", "dentist"]}}))
     if not profile:
         raise HTTPException(status_code=404, detail="Staff account not found")
     configured = next((item for item in staff_accounts_from_settings() if item["role"] == profile["role"]), None)

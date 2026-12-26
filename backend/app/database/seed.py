@@ -34,7 +34,6 @@ async def _seed_data():
     print("Seeding Users...")
     admin_id = ObjectId()
     dentist_id = ObjectId()
-    receptionist_id = ObjectId()
 
     users = [
         {
@@ -65,20 +64,6 @@ async def _seed_data():
             "createdAt": now,
             "updatedAt": now
         },
-        {
-            "_id": receptionist_id,
-            "name": "Emily Watson",
-            "email": "receptionist@dentcare.com",
-            "role": "receptionist",
-            "status": "active",
-            "phone": "+1 (555) 100-2002",
-            "specialization": "Front Desk Coordinator",
-            "avatar": "default-avatar.png",
-            "isActive": True,
-            "clinicId": clinic_id,
-            "createdAt": now,
-            "updatedAt": now
-        }
     ]
     seeded_users = {}
     for user in users:
@@ -86,7 +71,6 @@ async def _seed_data():
         seeded_users[user["email"]] = seeded["_id"]
     admin_id = seeded_users["admin@dentcare.com"]
     dentist_id = seeded_users["dentist@dentcare.com"]
-    receptionist_id = seeded_users["receptionist@dentcare.com"]
 
     print("Seeding Patients...")
     p1_id = ObjectId()
@@ -117,7 +101,7 @@ async def _seed_data():
                 "phone": "+1 (555) 987-6543",
                 "relation": "Spouse"
             },
-            "registeredBy": receptionist_id,
+            "registeredBy": admin_id,
             "assignedDentist": dentist_id,
             "clinicId": clinic_id,
             "status": "active",
@@ -149,7 +133,7 @@ async def _seed_data():
                 "phone": "+1 (555) 876-5432",
                 "relation": "Brother"
             },
-            "registeredBy": receptionist_id,
+            "registeredBy": admin_id,
             "assignedDentist": dentist_id,
             "clinicId": clinic_id,
             "status": "active",
@@ -178,7 +162,7 @@ async def _seed_data():
             "type": "cleaning",
             "status": "confirmed",
             "notes": "Routine biannual prophylaxis.",
-            "createdBy": receptionist_id,
+            "createdBy": admin_id,
             "clinicId": clinic_id,
             "createdAt": now,
             "updatedAt": now
@@ -196,7 +180,7 @@ async def _seed_data():
             "type": "filling",
             "status": "scheduled",
             "notes": "Tooth #14 occlusal composite restoration.",
-            "createdBy": receptionist_id,
+            "createdBy": admin_id,
             "clinicId": clinic_id,
             "createdAt": now,
             "updatedAt": now
@@ -225,7 +209,6 @@ async def _seed_data():
             "medications": [
                 {"name": "Chlorhexidine 0.12%", "dosage": "15ml rinse twice daily", "duration": "7 days"}
             ],
-            "cost": 150.0,
             "status": "completed",
             "notes": "Patient advised on interdental flossing.",
             "clinicId": clinic_id,

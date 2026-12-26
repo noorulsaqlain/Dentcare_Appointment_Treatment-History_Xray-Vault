@@ -3,7 +3,7 @@ import { useUser, useAuth as useClerkAuth, useClerk } from '@clerk/clerk-react';
 import { authService, getApiErrorMessage, setAuthTokenGetter } from '../services/api';
 
 const AuthContext = createContext();
-const VALID_ROLES = new Set(['patient', 'dentist', 'receptionist', 'administrator', 'admin']);
+const VALID_ROLES = new Set(['patient', 'dentist', 'administrator', 'admin']);
 const normalizeRole = (role) => {
   const normalized = String(role || 'patient').trim().toLowerCase();
   return normalized === 'admin' ? 'administrator' : normalized;

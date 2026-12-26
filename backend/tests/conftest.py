@@ -414,25 +414,9 @@ async def mock_db():
         "updatedAt": now
     })
 
-    # 3. Receptionist
-    receptionist_id = ObjectId("60d5ec49f1b2c82e88a33333")
-    await db.users.insert_one({
-        "_id": receptionist_id,
-        "clerkId": "user_reception_123",
-        "name": "Rachel Receptionist",
-        "email": "reception@dentcare.com",
-        "role": "receptionist",
-        "clinicId": clinic_id,
-        "isActive": True,
-        "status": "active",
-        "createdAt": now,
-        "updatedAt": now
-    })
-
     for role, user_id, email in [
         ("administrator", admin_id, "admin@dentcare.com"),
         ("dentist", dentist_id, "dentist@dentcare.com"),
-        ("receptionist", receptionist_id, "reception@dentcare.com"),
     ]:
         await db.users_staff.insert_one({"_id": user_id, "email": email, "role": role, "isActive": True})
 

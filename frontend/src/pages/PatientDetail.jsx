@@ -4,7 +4,7 @@ import { Activity, ArrowLeft, CalendarDays, CreditCard, Download, Edit3, FileIma
 import { differenceInYears, format, isValid, parseISO } from 'date-fns';
 import { toast } from 'react-hot-toast';
 import { Badge, DataTable, DeleteConfirmModal, EmptyState, LoadingSpinner, Modal } from '../components/common';
-import { getApiErrorMessage, invoiceService, patientService, xrayService } from '../services/api';
+import { getApiErrorMessage, patientService, xrayService } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import { firstValidationMessage, patientSchema } from '../schemas/formSchemas';
 
@@ -19,15 +19,13 @@ export default function PatientDetail() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'administrator';
-  const canEditPatient = ['administrator', 'dentist', 'receptionist'].includes(user?.role);
+  const canEditPatient = ['administrator', 'dentist'].includes(user?.role);
   const canEditMedicalHistory = ['administrator', 'dentist'].includes(user?.role);
   const canViewXrays = ['administrator', 'dentist'].includes(user?.role);
   const canViewTreatments = ['administrator', 'dentist'].includes(user?.role);
-  const canViewBilling = ['administrator', 'receptionist'].includes(user?.role);
   const [patient, setPatient] = useState(null);
   const [history, setHistory] = useState({ treatments: [], appointments: [] });
   const [xrays, setXrays] = useState([]);
-  const [invoices, setInvoices] = useState([]);
   const [xrayUrls, setXrayUrls] = useState({});
   const [xrayErrors, setXrayErrors] = useState({});
   const [loading, setLoading] = useState(true);
@@ -43,16 +41,16 @@ export default function PatientDetail() {
   const load = useCallback(async () => {
     setLoading(true); setError('');
     try {
-      const [patientResponse, historyResponse, xrayResponse, invoiceResponse] = await Promise.all([
-        patientService.getById(id), patientService.getHistory(id), canViewXrays ? xrayService.getByPatient(id) : Promise.resolve({ data: [] }), canViewBilling ? invoiceService.getAll({ patient: id, page: 1, limit: 100 }) : Promise.resolve({ data: [] }),
+      const [patientResponse, historyResponse, xrayResponse ] = await Promise.all([
+        patientService.getById(id), patientService.getHistory(id), canViewXrays ? xrayService.getByPatient(id) : Promise.resolve({ data: [] }),
       ]);
       setPatient(unwrap(patientResponse));
       const historyData = unwrap(historyResponse) || {};
       setHistory({ treatments: Array.isArray(historyData.treatments) ? historyData.treatments : [], appointments: Array.isArray(historyData.appointments) ? historyData.appointments : [] });
-      setXrays(asList(xrayResponse)); setInvoices(asList(invoiceResponse));
+      setXrays(asList(xrayResponse));
     } catch (err) { setError(getApiErrorMessage(err, 'The patient record could not be loaded.')); }
     finally { setLoading(false); }
-  }, [id, canViewXrays, canViewBilling]);
+  }, [id, canViewXrays ]);
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
@@ -97,10 +95,9 @@ export default function PatientDetail() {
     finally { setSaving(false); }
   };
 
-  const tabs = [['overview', 'Overview'], ...(canViewTreatments ? [['treatments', 'Treatment history']] : []), ['appointments', 'Appointments'], ...(canViewXrays ? [['xrays', 'X-Rays']] : []), ...(canViewBilling ? [['invoices', 'Invoices']] : [])];
+  const tabs = [['overview', 'Overview'], ...(canViewTreatments ? [['treatments', 'Treatment history']] : []), ['appointments', 'Appointments'], ...(canViewXrays ? [['xrays', 'X-Rays']] : [])];
   const treatmentColumns = [{ key: 'procedure', label: 'Treatment' }, { key: 'diagnosis', label: 'Diagnosis' }, { key: 'teethNumbers', label: 'Teeth', sortable: false, render: (value) => Array.isArray(value) ? value.join(', ') || '—' : '—' }, { key: 'createdAt', label: 'Date', render: (value) => dateLabel(value) }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
   const appointmentColumns = [{ key: 'date', label: 'Date & time', render: (value, row) => <span>{dateLabel(value)}<span className="mt-1 block text-xs text-dental-slate">{row.startTime || ''}{row.endTime ? ` – ${row.endTime}` : ''}</span></span> }, { key: 'type', label: 'Visit type', render: (value) => <span className="capitalize">{String(value || '').replaceAll('-', ' ')}</span> }, { key: 'dentist.name', label: 'Dentist' }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
-  const invoiceColumns = [{ key: 'invoiceNumber', label: 'Invoice' }, { key: 'createdAt', label: 'Issued', render: (value) => dateLabel(value) }, { key: 'dueDate', label: 'Due', render: (value) => dateLabel(value) }, { key: 'total', label: 'Total', render: (value) => money(value) }, { key: 'balance', label: 'Balance', render: (value) => money(value) }, { key: 'status', label: 'Status', render: (value) => <Badge status={value} /> }];
 
   if (loading) return <div className="page-shell flex min-h-[55vh] items-center justify-center"><LoadingSpinner size="lg" /></div>;
   if (error || !patient) return <div className="page-shell"><div className="panel flex flex-col items-center p-10 text-center"><p className="text-sm text-rose-700">{error || 'Patient not found.'}</p><button type="button" className="btn-secondary mt-4" onClick={load}>Retry</button><Link to="/patients" className="mt-4 text-sm font-semibold text-dental-accent hover:underline">Back to patients</Link></div></div>;
@@ -119,7 +116,6 @@ export default function PatientDetail() {
 
     {canViewTreatments && activeTab === 'treatments' && <DataTable columns={treatmentColumns} data={history.treatments} searchable={false} emptyMessage="No treatment history is linked to this patient yet." />}
     {activeTab === 'appointments' && <DataTable columns={appointmentColumns} data={history.appointments} searchable={false} emptyMessage="No appointments are linked to this patient yet." />}
-    {canViewBilling && activeTab === 'invoices' && <DataTable columns={invoiceColumns} data={invoices} searchable={false} emptyMessage="No invoices are linked to this patient yet." />}
     {canViewXrays && activeTab === 'xrays' && (xrays.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{xrays.map((xray) => { const xrayId = xray._id || xray.id; const url = xrayUrls[xrayId]; return <button key={xrayId} type="button" onClick={() => setSelectedXray(xray)} className="panel overflow-hidden text-left transition hover:-translate-y-0.5 hover:shadow-md"><div className="relative flex aspect-[4/3] items-center justify-center bg-dental-deep"><img src={url || undefined} alt={`${xray.type || 'Dental'} X-ray`} className="h-full w-full object-contain" onError={() => setXrayErrors((current) => ({ ...current, [xrayId]: true }))} />{(!url || xrayErrors[xrayId]) && <div className="absolute flex flex-col items-center text-white/75"><FileImage size={29} /><span className="mt-2 text-xs">Preview unavailable</span></div>}</div><div className="p-4"><div className="flex items-center justify-between gap-2"><p className="font-semibold capitalize text-dental-deep">{xray.type || 'X-Ray'}</p><span className="text-xs text-dental-slate">{dateLabel(xray.takenDate || xray.createdAt)}</span></div><p className="mt-1 truncate text-xs text-dental-slate">{xray.teethNumbers ? `Teeth ${xray.teethNumbers}` : xray.notes || 'No notes recorded'}</p></div></button>; })}</div> : <EmptyState icon={FileImage} title="No X-Rays available" description="Images linked to this patient record will appear here." />)}
 
     <Modal isOpen={!!selectedXray} onClose={() => setSelectedXray(null)} title={`${selectedXray?.type || 'X-Ray'} · ${dateLabel(selectedXray?.takenDate || selectedXray?.createdAt)}`} size="xl">{selectedXray && <div className="grid gap-5 lg:grid-cols-[1.3fr_.7fr]"><div className="flex min-h-[300px] items-center justify-center rounded-2xl bg-dental-deep p-3"><img src={xrayUrls[selectedXray._id || selectedXray.id] || undefined} alt={`${selectedXray.type || 'Dental'} X-ray`} className="max-h-[65vh] w-full object-contain" onError={() => setXrayErrors((current) => ({ ...current, [selectedXray._id || selectedXray.id]: true }))} />{(!xrayUrls[selectedXray._id || selectedXray.id] || xrayErrors[selectedXray._id || selectedXray.id]) && <div className="text-center text-white/75"><FileImage size={34} className="mx-auto" /><p className="mt-2 text-sm">Preview is unavailable for this image.</p></div>}</div><aside className="space-y-4"><div><p className="eyebrow">Patient</p><p className="mt-1 text-sm font-semibold text-dental-deep">{fullName(patient)}</p></div><div><p className="eyebrow">Scan date</p><p className="mt-1 text-sm text-dental-ink">{dateLabel(selectedXray.takenDate || selectedXray.createdAt)}</p></div><div><p className="eyebrow">Teeth</p><p className="mt-1 text-sm text-dental-ink">{selectedXray.teethNumbers || 'Not recorded'}</p></div><div><p className="eyebrow">Findings and notes</p><p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-dental-slate">{selectedXray.findings || selectedXray.notes || 'No findings recorded.'}</p></div><a className="btn-secondary" href={xrayUrls[selectedXray._id || selectedXray.id]} download={selectedXray.originalFilename || 'xray'}><Download size={16} />Download image</a></aside></div>}</Modal>

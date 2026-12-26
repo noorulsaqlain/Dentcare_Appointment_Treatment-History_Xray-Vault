@@ -358,7 +358,6 @@ async def create_appointment(
         "type": data.type,
         "serviceId": service.get("_id") if service else None,
         "serviceName": service.get("name") if service else None,
-        "servicePrice": service.get("price") if service else None,
         "status": "scheduled",
         "notes": data.notes or "",
         "createdBy": ObjectId(user["id"]) if ObjectId.is_valid(user.get("id", "")) else None,
@@ -447,7 +446,7 @@ async def update_appointment(
         service = await db.services.find_one(clinic_scope(user, {"_id": ObjectId(update_fields["serviceId"]), "isActive": True}))
         if not service:
             raise HTTPException(status_code=404, detail="Service not found")
-        update_fields.update({"serviceId": service["_id"], "serviceName": service.get("name"), "servicePrice": service.get("price"), "duration": int(service.get("durationMinutes", 30))})
+        update_fields.update({"serviceId": service["_id"], "serviceName": service.get("name"), "duration": int(service.get("durationMinutes", 30))})
     effective_duration = update_fields.get("duration", existing.get("duration", 30))
     end_time = calculate_end_time(start_time, effective_duration) if service else (update_fields.get("endTime") or calculate_end_time(start_time, effective_duration))
     if not is_valid_time_range(start_time, end_time):

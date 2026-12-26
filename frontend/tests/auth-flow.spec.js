@@ -23,7 +23,7 @@ test('role selection opens the matching secure sign-in workspace', async ({ page
   const roleChooser = page.getByRole('radiogroup', { name: 'Choose a sign-in role' });
   await expect(roleChooser).toBeVisible({ timeout: 15_000 });
 
-  for (const role of ['Patient', 'Doctor', 'Receptionist', 'Admin']) {
+  for (const role of ['Patient', 'Doctor', 'Admin']) {
     await page.getByRole('radio', { name: new RegExp(role, 'i') }).click();
     await expect(page.getByText(role, { exact: true }).first()).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Welcome back', exact: true })).toBeVisible();
@@ -34,7 +34,6 @@ test('role selection opens the matching secure sign-in workspace', async ({ page
 
 for (const workspace of [
   { label: 'Doctor', role: 'dentist', path: '/doctor', blockedPath: '/admin' },
-  { label: 'Receptionist', role: 'receptionist', path: '/reception', blockedPath: '/doctor' },
   { label: 'Admin', role: 'administrator', path: '/admin', blockedPath: '/doctor' },
 ]) {
   test(`${workspace.label} staff login opens its workspace and blocks another role`, async ({ page }) => {

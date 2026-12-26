@@ -71,9 +71,6 @@ async def get_patients(
     serialized = []
     for p in patients_raw:
         item = serialize_doc(p)
-        if user.get("role") == "receptionist":
-            for field in ("medicalHistory", "allergies", "bloodGroup", "medications", "chronicConditions"):
-                item.pop(field, None)
         # Ensure fullName / name exists for UI
         first = p.get("firstName", "")
         last = p.get("lastName", "")
@@ -111,14 +108,11 @@ async def get_patient_by_id(db: AsyncDatabase, patient_id: str, user: Dict[str, 
 
     p_id = ObjectId(patient_id)
     related_query = clinic_scope(user, {"$or": [{"patient": p_id}, {"patientId": p_id}]})
-    treatments_count = 0 if user.get("role") == "receptionist" else await db.treatments.count_documents(related_query)
+    treatments_count = await db.treatments.count_documents(related_query)
     appointments_count = await db.appointments.count_documents(related_query)
     xrays_count = await db.xrays.count_documents(related_query)
 
     res = serialize_doc(patient)
-    if user.get("role") == "receptionist":
-        for field in ("medicalHistory", "allergies", "bloodGroup", "medications", "chronicConditions"):
-            res.pop(field, None)
     first = patient.get("firstName", "")
     last = patient.get("lastName", "")
     res["fullName"] = f"{first} {last}".strip() if (first or last) else patient.get("name", "")
@@ -153,12 +147,12 @@ async def get_patient_history(
     p_id = ObjectId(patient_id)
     related_query = clinic_scope(user, {"$or": [{"patient": p_id}, {"patientId": p_id}]})
     skip = (page - 1) * limit
-    treatments_total = 0 if user.get("role") == "receptionist" else await db.treatments.count_documents(related_query)
+    treatments_total = await db.treatments.count_documents(related_query)
     appointments_total = await db.appointments.count_documents(related_query)
-    xrays_total = 0 if user.get("role") == "receptionist" else await db.xrays.count_documents(related_query)
-    treatments = [] if user.get("role") == "receptionist" else await db.treatments.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
+    xrays_total = await db.xrays.count_documents(related_query)
+    treatments = await db.treatments.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
     appointments = await db.appointments.find(related_query).sort("date", -1).skip(skip).limit(limit).to_list(length=limit)
-    xrays = [] if user.get("role") == "receptionist" else await db.xrays.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
+    xrays = await db.xrays.find(related_query).sort("createdAt", -1).skip(skip).limit(limit).to_list(length=limit)
 
     # Populate dentist names once for the entire history page.
     dentist_ids = reference_ids([*treatments, *appointments], "dentist", "dentistId")
@@ -186,9 +180,9 @@ async def get_patient_history(
     return {
         "success": True,
         "data": {
-            "treatments": [] if user.get("role") == "receptionist" else populated_treatments,
+            "treatments": populated_treatments,
             "appointments": populated_appointments,
-            "xrays": [] if user.get("role") == "receptionist" else [serialize_doc(x) for x in xrays],
+            "xrays": [serialize_doc(x) for x in xrays],
             "pagination": {
                 "page": page,
                 "limit": limit,
@@ -292,10 +286,6 @@ async def update_patient(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     update_data = data.model_dump(exclude_unset=True)
-    if user.get("role") == "receptionist":
-        receptionist_fields = {"name", "email", "phone", "dateOfBirth", "gender", "address", "emergencyContact", "assignedDentist"}
-        if set(update_data) - receptionist_fields:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Receptionists can update contact and demographic details only")
     if "assignedDentist" in update_data:
         if user.get("role") == "dentist":
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Dentists cannot reassign patient records")
@@ -369,10 +359,9 @@ async def delete_patient(
         (db.appointments, clinic_scope(user, patient_ref)),
         (db.treatments, clinic_scope(user, patient_ref)),
         (db.xrays, clinic_scope(user, patient_ref)),
-        (db.invoices, clinic_scope(user, {"patientId": patient["_id"]})),
     )
     if any([await collection.count_documents(dependent_query) for collection, dependent_query in dependents]):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient has related clinical or billing records and cannot be deleted")
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient has related clinical records and cannot be deleted")
 
     await db.patients.delete_one(query)
 

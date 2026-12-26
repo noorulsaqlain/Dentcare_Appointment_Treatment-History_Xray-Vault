@@ -19,7 +19,7 @@ from pymongo.asynchronous.database import AsyncDatabase
 from app.core.config import settings
 from app.database.connection import ensure_default_clinic
 
-STAFF_ROLES = {"administrator", "dentist", "receptionist"}
+STAFF_ROLES = {"administrator", "dentist"}
 STAFF_COOKIE_NAME = "dentcare_staff_session"
 _attempts: dict[str, deque[float]] = defaultdict(deque)
 _attempts_lock = threading.Lock()
@@ -108,13 +108,11 @@ def staff_cookie_options() -> Dict[str, Any]:
 def staff_accounts_from_settings() -> list[dict[str, Any]]:
     accounts = [
         {"role": "administrator", "email": settings.STAFF_ADMIN_EMAIL, "name": settings.STAFF_ADMIN_NAME, "password": settings.STAFF_ADMIN_PASSWORD},
-        {"role": "receptionist", "email": settings.STAFF_RECEPTION_EMAIL, "name": settings.STAFF_RECEPTION_NAME, "password": settings.STAFF_RECEPTION_PASSWORD},
         {
             "role": "dentist", "email": settings.STAFF_DOCTOR_EMAIL, "name": settings.STAFF_DOCTOR_NAME,
             "password": settings.STAFF_DOCTOR_PASSWORD, "degree": settings.STAFF_DOCTOR_DEGREE or "BDS",
             "specialization": settings.STAFF_DOCTOR_SPECIALIZATION or "FCPS (Orthodontics)",
             "experienceYears": settings.STAFF_DOCTOR_EXPERIENCE_YEARS,
-            "consultationFeePKR": settings.STAFF_DOCTOR_CONSULTATION_FEE_PKR,
             "weeklyTimings": settings.STAFF_DOCTOR_WEEKLY_TIMINGS or "Monday-Saturday, 10:00-18:00",
             "bio": settings.STAFF_DOCTOR_BIO or "Dr. Ayesha Khan provides orthodontic care focused on comfortable, clear treatment plans.",
             "avatar": settings.STAFF_DOCTOR_PHOTO or "/images/login-doctor.webp",
@@ -139,13 +137,13 @@ def staff_accounts_from_settings() -> list[dict[str, Any]]:
             or not any(not char.isalnum() for char in password)
         ):
             raise RuntimeError("Set each staff name and a mixed-character password of at least 16 characters in backend/.env")
-    if len({account["email"] for account in accounts}) != 3:
+    if len({account["email"] for account in accounts}) != 2:
         raise RuntimeError("Each staff role must use a distinct email address")
     return accounts
 
 
 async def seed_staff_accounts(db: AsyncDatabase) -> None:
-    """Idempotently create or update the three fixed staff identities."""
+    """Idempotently create or update the two fixed staff identities."""
     accounts = staff_accounts_from_settings()
     clinic = await ensure_default_clinic(db)
     clinic_id = str(clinic["_id"])
@@ -186,7 +184,6 @@ async def seed_staff_accounts(db: AsyncDatabase) -> None:
                 "specialization": account["specialization"],
                 "degree": account["degree"],
                 "experienceYears": account["experienceYears"],
-                "consultationFeePKR": account["consultationFeePKR"],
                 "weeklyTimings": account["weeklyTimings"],
                 "bio": account["bio"],
                 "avatar": account["avatar"],

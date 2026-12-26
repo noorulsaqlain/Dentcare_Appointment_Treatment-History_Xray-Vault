@@ -6,7 +6,6 @@ class ServiceInput(BaseModel):
     name: str = Field(min_length=2, max_length=120)
     description: str = Field(default="", max_length=2000)
     durationMinutes: int = Field(default=30, ge=5, le=480)
-    price: float = Field(ge=0, le=10000000)
     isActive: bool = True
 
 
@@ -62,7 +61,6 @@ class StaffProfileInput(BaseModel):
     specialization: Optional[str] = Field(None, max_length=120)
     degree: Optional[str] = Field(None, max_length=80)
     experienceYears: Optional[int] = Field(None, ge=0, le=70)
-    consultationFeePKR: Optional[float] = Field(None, ge=0, le=10000000)
     bio: Optional[str] = Field(None, max_length=2000)
 
 

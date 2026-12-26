@@ -278,18 +278,6 @@ async def ensure_indexes(database: AsyncDatabase) -> None:
     await database.xrays.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
     await database.xrays.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("takenDate", ASCENDING)])
     await database.xray_files.create_index([("xrayId", ASCENDING)], unique=True)
-    invoice_number_keys = [("clinicId", ASCENDING), ("invoiceNumber", ASCENDING)]
-    invoice_number_filter = {"invoiceNumber": {"$type": "string"}}
-    async for index in await database.invoices.list_indexes():
-        if list(index.get("key", {}).items()) == invoice_number_keys and (not index.get("unique") or index.get("partialFilterExpression") != invoice_number_filter):
-            await database.invoices.drop_index(index["name"])
-    await database.invoices.create_index(
-        invoice_number_keys,
-        unique=True,
-        partialFilterExpression=invoice_number_filter,
-    )
-    await database.invoices.create_index([("clinicId", ASCENDING), ("patientId", ASCENDING), ("createdAt", ASCENDING)])
-
     await database.audit_logs.create_index([("clinicId", ASCENDING), ("timestamp", ASCENDING)])
     await database.audit_logs.create_index([("clinicId", ASCENDING), ("createdAt", ASCENDING)])
     await database.audit_logs.create_index([("clinicId", ASCENDING), ("action", ASCENDING), ("timestamp", ASCENDING)])

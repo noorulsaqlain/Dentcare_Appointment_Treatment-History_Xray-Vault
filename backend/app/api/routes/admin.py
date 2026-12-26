@@ -14,17 +14,17 @@ from app.core.clerk import update_clerk_public_metadata
 
 router = APIRouter(prefix="/admin", tags=["Admin"], dependencies=[Depends(require_roles("administrator"))])
 
-VALID_ROLES = {"administrator", "dentist", "receptionist", "patient"}
+VALID_ROLES = {"administrator", "dentist", "patient"}
 
 
 class UpdateRoleSchema(BaseModel):
-    role: str = Field(..., description="Target role: administrator, dentist, receptionist, or patient")
+    role: str = Field(..., description="Target role: administrator, dentist, or patient")
 
 
 class InviteUserSchema(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     email: EmailStr
-    role: Literal["administrator", "dentist", "receptionist"]
+    role: Literal["administrator", "dentist"]
 
 
 class UserStatusSchema(BaseModel):

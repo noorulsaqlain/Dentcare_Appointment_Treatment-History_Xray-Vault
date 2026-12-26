@@ -260,17 +260,6 @@ export const dashboardService = {
     const res = await api.get('/dashboard/appointments-by-status');
     return res.data;
   },
-  getRevenueTrends: async () => {
-    const res = await api.get('/dashboard/revenue-trends');
-    return res.data;
-  }
-};
-
-export const invoiceService = {
-  getAll: async (params) => (await api.get('/invoices', { params })).data,
-  getById: async (id) => (await api.get(`/invoices/${id}`)).data,
-  create: async (data) => (await api.post('/invoices', data)).data,
-  recordPayment: async (id, data) => (await api.post(`/invoices/${id}/payments`, data)).data,
 };
 
 export const auditService = {

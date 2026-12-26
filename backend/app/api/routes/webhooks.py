@@ -97,7 +97,7 @@ async def clerk_webhook(request: Request, db: AsyncDatabase = Depends(get_databa
             profile = _profile_from_webhook(event_data)
             invited_record = await user_repo.get_user_by_email(db, profile.get("email") or "")
             invited_role = str((invited_record or {}).get("role") or "").strip().lower()
-            if invited_role in {"administrator", "admin", "dentist", "receptionist"}:
+            if invited_role in {"administrator", "admin", "dentist"}:
                 deferred = True
                 logger.info("clerk_webhook_deferred request_id=%s step=staff_auth_managed_by_backend", request_id)
             elif profile.get("email_verified") is not True and invited_record and not invited_record.get("clerkId"):

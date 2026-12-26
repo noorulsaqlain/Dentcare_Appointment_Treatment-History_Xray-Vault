@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { Activity, CalendarDays, CalendarHeart, CreditCard, House, Image, LogOut, PanelLeftClose, PanelLeftOpen, ScrollText, ShieldCheck, Sparkles, Stethoscope, UserRound, UsersRound, X } from 'lucide-react';
+import { Activity, CalendarDays, CalendarHeart, House, Image, LogOut, PanelLeftClose, PanelLeftOpen, ScrollText, ShieldCheck, Sparkles, Stethoscope, UserRound, UsersRound, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { Avatar } from '../components/common';
 import BrandLogo from '../components/common/BrandLogo';
@@ -8,16 +8,13 @@ import BrandLogo from '../components/common/BrandLogo';
 const iconSize = 19;
 const menus = {
   administrator: [
-    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['Billing', '/billing', CreditCard], ['Users', '/admin', ShieldCheck], ['Audit Log', '/audit-log', ScrollText],
+    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image], ['Users', '/admin', ShieldCheck], ['Audit Log', '/audit-log', ScrollText],
   ],
   dentist: [
     ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Treatments', '/treatments', Activity], ['X-Ray Vault', '/xray-vault', Image],
   ],
-  receptionist: [
-    ['Dashboard', '/dashboard', House], ['Patients', '/patients', UsersRound], ['Appointments', '/appointments', CalendarDays], ['Billing', '/billing', CreditCard],
-  ],
   patient: [
-    ['Dashboard', '/dashboard', House], ['My Appointments', '/my-appointments', CalendarHeart], ['My Treatments', '/my-treatments', Stethoscope], ['My X-Rays', '/my-xrays', Image], ['My Invoices', '/my-invoices', CreditCard], ['AI Assistant', '/ai-assistant', Sparkles],
+    ['Dashboard', '/dashboard', House], ['My Appointments', '/my-appointments', CalendarHeart], ['My Treatments', '/my-treatments', Stethoscope], ['My X-Rays', '/my-xrays', Image], ['AI Assistant', '/ai-assistant', Sparkles],
   ],
 };
 

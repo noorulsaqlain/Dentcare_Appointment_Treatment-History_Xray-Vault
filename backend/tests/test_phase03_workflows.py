@@ -30,12 +30,12 @@ def next_weekday(target_weekday: int, hour: int = 11):
 
 @pytest.mark.asyncio
 async def test_clinic_service_is_admin_managed_and_available_to_clinic(async_client):
-    forbidden = await async_client.post("/api/admin/services", json={"name": "Cleaning", "price": 20}, headers=staff("receptionist"))
+    forbidden = await async_client.post("/api/admin/services", json={"name": "Cleaning", "durationMinutes": 30}, headers=staff("dentist"))
     assert forbidden.status_code == 403
 
-    created = await async_client.post("/api/admin/services", json={"name": "Cleaning", "description": "Scale and polish", "durationMinutes": 45, "price": 2500}, headers=staff("administrator"))
+    created = await async_client.post("/api/admin/services", json={"name": "Cleaning", "description": "Scale and polish", "durationMinutes": 45}, headers=staff("administrator"))
     assert created.status_code == 201, created.text
-    listing = await async_client.get("/api/services", headers=staff("receptionist"))
+    listing = await async_client.get("/api/services", headers=staff("administrator"))
     assert listing.status_code == 200
     assert listing.json()["data"][0]["durationMinutes"] == 45
 
@@ -57,7 +57,7 @@ async def test_admin_clinic_hours_intersect_with_dentist_availability(async_clie
     assert changed.status_code == 200, changed.text
 
     monday = next_weekday(0).date().isoformat()
-    available = await async_client.get(f"/api/appointments/availability?date={monday}&dentistId={DENTIST_ID}", headers=staff("receptionist"))
+    available = await async_client.get(f"/api/appointments/availability?date={monday}&dentistId={DENTIST_ID}", headers=staff("administrator"))
     assert available.status_code == 200, available.text
     assert [slot["startTime"] for slot in available.json()["data"][0]["slots"]] == ["13:00", "13:30", "14:00", "14:30"]
 
@@ -65,7 +65,7 @@ async def test_admin_clinic_hours_intersect_with_dentist_availability(async_clie
 @pytest.mark.asyncio
 async def test_availability_respects_default_weekend_closure(async_client):
     next_sunday = (datetime.now(timezone.utc).date() + timedelta(days=(6 - datetime.now(timezone.utc).weekday()) % 7 or 7)).isoformat()
-    response = await async_client.get(f"/api/appointments/availability?date={next_sunday}", headers=staff("receptionist"))
+    response = await async_client.get(f"/api/appointments/availability?date={next_sunday}", headers=staff("administrator"))
     assert response.status_code == 200, response.text
     assert response.json()["data"] == []
 
@@ -74,7 +74,7 @@ async def test_availability_respects_default_weekend_closure(async_client):
 async def test_past_dates_and_clinic_holidays_cannot_be_booked(async_client, mock_db):
     await mock_db.patients.insert_one({"_id": PATIENT_ID, "clinicId": CLINIC_ID, "name": "Booking patient"})
     past_date = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
-    past = await async_client.post("/api/appointments", headers=staff("receptionist"), json={
+    past = await async_client.post("/api/appointments", headers=staff("administrator"), json={
         "patientId": str(PATIENT_ID), "dentistId": str(DENTIST_ID), "date": past_date,
         "startTime": "11:00", "endTime": "11:30", "duration": 30, "type": "checkup",
     })
@@ -88,7 +88,7 @@ async def test_past_dates_and_clinic_holidays_cannot_be_booked(async_client, moc
         "friday": {"open": "10:00", "close": "18:00"}, "saturday": {"open": "10:00", "close": "18:00"},
         "sunday": {"closed": True},
     }, "holidays": [{"date": holiday, "name": "Clinic holiday"}]})
-    closed = await async_client.post("/api/appointments", headers=staff("receptionist"), json={
+    closed = await async_client.post("/api/appointments", headers=staff("administrator"), json={
         "patientId": str(PATIENT_ID), "dentistId": str(DENTIST_ID), "date": holiday,
         "startTime": "11:00", "endTime": "11:30", "duration": 30, "type": "checkup",
     })
@@ -100,7 +100,7 @@ async def test_past_dates_and_clinic_holidays_cannot_be_booked(async_client, moc
 async def test_appointment_booking_rejects_outside_clinic_hours(async_client, mock_db):
     await mock_db.patients.insert_one({"_id": PATIENT_ID, "clinicId": CLINIC_ID, "name": "Booking patient"})
     appointment_date = next_weekday(0).date().isoformat()
-    response = await async_client.post("/api/appointments", headers=staff("receptionist"), json={
+    response = await async_client.post("/api/appointments", headers=staff("administrator"), json={
         "patientId": str(PATIENT_ID), "dentistId": str(DENTIST_ID), "date": appointment_date,
         "startTime": "08:00", "endTime": "08:30", "duration": 30, "type": "checkup",
     })
@@ -157,13 +157,13 @@ async def test_notification_list_and_mark_read_are_user_scoped(async_client, moc
 
 
 @pytest.mark.asyncio
-async def test_receptionist_checkin_and_admin_csv_export(async_client, mock_db):
+async def test_admin_checkin_and_existing_csv_export(async_client, mock_db):
     patient_id = ObjectId()
     await mock_db.patients.insert_one({"_id": patient_id, "clinicId": CLINIC_ID, "name": "=Formula Patient", "phone": "555-1000"})
     appointment_id = ObjectId()
     await mock_db.appointments.insert_one({"_id": appointment_id, "clinicId": CLINIC_ID, "patientId": patient_id, "dentistId": DENTIST_ID,
                                             "date": next_weekday(0), "startTime": "11:00", "endTime": "11:30", "status": "confirmed"})
-    checked = await async_client.put(f"/api/appointments/{appointment_id}/check-in", headers=staff("receptionist"), json={"status": "checked-in"})
+    checked = await async_client.put(f"/api/appointments/{appointment_id}/check-in", headers=staff("administrator"), json={"status": "checked-in"})
     assert checked.status_code == 200
     assert checked.json()["data"]["checkInStatus"] == "checked-in"
 

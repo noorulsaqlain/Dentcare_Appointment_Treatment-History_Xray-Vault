@@ -13,13 +13,11 @@ from app.core.config import settings
 ROLE_SUBJECTS = {
     "administrator": "user_admin_123",
     "dentist": "user_dentist_123",
-    "receptionist": "user_reception_123",
     "patient": "user_patient_123",
 }
 ROLE_USER_IDS = {
     "administrator": "60d5ec49f1b2c82e88a11111",
     "dentist": "60d5ec49f1b2c82e88a22222",
-    "receptionist": "60d5ec49f1b2c82e88a33333",
 }
 
 
@@ -38,10 +36,9 @@ def auth(role):
         ("/api/admin/audit-log", {"administrator"}),
         ("/api/xrays", {"administrator", "dentist", "patient"}),
         ("/api/treatments", {"administrator", "dentist"}),
-        ("/api/dashboard/stats", {"administrator", "dentist", "receptionist"}),
-        ("/api/dashboard/treatment-trends", {"administrator", "dentist", "receptionist"}),
-        ("/api/dashboard/appointments-by-status", {"administrator", "dentist", "receptionist"}),
-        ("/api/dashboard/revenue-trends", {"administrator", "receptionist"}),
+        ("/api/dashboard/stats", {"administrator", "dentist"}),
+        ("/api/dashboard/treatment-trends", {"administrator", "dentist"}),
+        ("/api/dashboard/appointments-by-status", {"administrator", "dentist"}),
         ("/api/admin/user-stats", {"administrator"}),
     ],
 )
@@ -61,35 +58,6 @@ async def test_wrong_role_request_is_audited(async_client, mock_db):
     assert event["details"]["reason"] == "role_not_allowed"
 
 
-@pytest.mark.asyncio
-async def test_receptionist_patient_response_hides_clinical_details(async_client, mock_db):
-    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
-    patient_id = ObjectId()
-    await mock_db.patients.insert_one({
-        "_id": patient_id,
-        "clinicId": clinic_id,
-        "name": "Private Chart",
-        "phone": "555-0100",
-        "medicalHistory": "Clinical note",
-        "allergies": ["penicillin"],
-        "bloodGroup": "A+",
-    })
-    await mock_db.treatments.insert_one({
-        "_id": ObjectId(),
-        "clinicId": clinic_id,
-        "patient": patient_id,
-        "diagnosis": "Private diagnosis",
-    })
-
-    response = await async_client.get(f"/api/patients/{patient_id}", headers=auth("receptionist"))
-    assert response.status_code == 200
-    record = response.json()["data"]
-    assert not {"medicalHistory", "allergies", "bloodGroup"}.intersection(record)
-
-    history = await async_client.get(f"/api/patients/{patient_id}/history", headers=auth("receptionist"))
-    assert history.status_code == 200
-    assert history.json()["data"]["treatments"] == []
-    assert history.json()["data"]["xrays"] == []
 
 
 @pytest.mark.asyncio
@@ -178,19 +146,10 @@ async def test_dentist_dashboard_analytics_are_limited_to_assigned_patients(asyn
     assert stats["totalTreatments"] == 1
     assert stats["totalXRays"] == 1
     assert stats["totalAppointmentsToday"] == 1
-    assert stats["monthlyRevenue"] == 0
 
 
-@pytest.mark.asyncio
-async def test_dentist_cannot_view_clinic_revenue_trends(async_client):
-    response = await async_client.get("/api/dashboard/revenue-trends", headers=auth("dentist"))
-    assert response.status_code == 403
 
 
-@pytest.mark.asyncio
-async def test_receptionist_cannot_open_patient_treatment_endpoint(async_client):
-    response = await async_client.get(f"/api/treatments/patient/{ObjectId()}", headers=auth("receptionist"))
-    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -227,7 +186,6 @@ async def test_clinic_a_cannot_read_or_change_clinic_b_records(async_client, moc
     appointment_id = ObjectId()
     treatment_id = ObjectId()
     xray_id = ObjectId()
-    invoice_id = ObjectId()
     user_id = ObjectId()
     now = datetime.now(timezone.utc)
 
@@ -253,10 +211,6 @@ async def test_clinic_a_cannot_read_or_change_clinic_b_records(async_client, moc
         "_id": xray_id, "patientId": patient_id, "clinicId": clinic_b, "filePath": "missing-qa-file",
         "createdAt": now,
     })
-    await mock_db.invoices.insert_one({
-        "_id": invoice_id, "patientId": patient_id, "clinicId": clinic_b,
-        "invoiceNumber": "INV-QA-0001", "total": 10, "balance": 10, "createdAt": now,
-    })
     await mock_db.audit_logs.insert_one({
         "clinicId": clinic_b, "action": "QA_ONLY", "timestamp": now,
     })
@@ -269,13 +223,12 @@ async def test_clinic_a_cannot_read_or_change_clinic_b_records(async_client, moc
         f"/api/treatments/{treatment_id}",
         f"/api/xrays/{xray_id}",
         f"/api/xrays/{xray_id}/file",
-        f"/api/invoices/{invoice_id}",
     ]
     for path in expected_not_found:
         response = await async_client.get(path, headers=headers)
         assert response.status_code == 404, (path, response.status_code, response.text)
 
-    for path in ("/api/patients", "/api/appointments", "/api/treatments", "/api/xrays", "/api/invoices", "/api/admin/audit-log"):
+    for path in ("/api/patients", "/api/appointments", "/api/treatments", "/api/xrays", "/api/admin/audit-log"):
         response = await async_client.get(path, headers=headers)
         assert "Clinic B Patient" not in response.text
         assert "INV-QA-0001" not in response.text
@@ -328,38 +281,8 @@ async def test_patient_can_only_read_linked_records(async_client, mock_db):
         response = await async_client.get(path, headers=headers)
         assert response.status_code == 404, (path, response.status_code, response.text)
 
-    invoices = await async_client.get("/api/invoices", headers=headers)
-    assert invoices.status_code == 200
-    assert "Other Patient" not in invoices.text
 
 
-@pytest.mark.asyncio
-async def test_receptionist_can_edit_contact_but_not_clinical_data(async_client, mock_db):
-    patient_id = ObjectId()
-    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
-    await mock_db.patients.insert_one({
-        "_id": patient_id, "name": "Existing Patient", "email": "existing@example.com",
-        "phone": "555-1000", "clinicId": clinic_id,
-    })
-    headers = auth("receptionist")
-
-    contact_update = await async_client.put(
-        f"/api/patients/{patient_id}", json={"phone": "555-2000"}, headers=headers
-    )
-    assert contact_update.status_code == 200
-    assert (await mock_db.patients.find_one({"_id": patient_id}))['phone'] == "555-2000"
-
-    clinical_update = await async_client.put(
-        f"/api/patients/{patient_id}", json={"medicalHistory": {"notes": "forbidden"}}, headers=headers
-    )
-    assert clinical_update.status_code == 403
-
-    clinical_history_update = await async_client.put(
-        f"/api/patients/{patient_id}/medical-history",
-        json={"allergies": ["latex"]},
-        headers=headers,
-    )
-    assert clinical_history_update.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -464,31 +387,8 @@ async def test_patient_xray_list_uses_clerk_user_mapping(async_client, mock_db):
     assert foreign.status_code == 404
 
 
-@pytest.mark.asyncio
-async def test_invoice_writes_are_not_available_to_dentists(async_client):
-    response = await async_client.post(
-        "/api/invoices",
-        headers=auth("dentist"),
-        json={"patientId": str(ObjectId()), "items": [], "subtotal": 0, "total": 0},
-    )
-    assert response.status_code == 403
 
 
-@pytest.mark.asyncio
-async def test_patient_number_and_invoice_counters_are_atomic_per_clinic(mock_db):
-    from app.services.invoice_service import generate_invoice_number
-    from app.services.patient_service import generate_patient_id
-
-    clinic_a = "clinic-a"
-    clinic_b = "clinic-b"
-    patients, invoices = await asyncio.gather(
-        asyncio.gather(*(generate_patient_id(mock_db, clinic_a) for _ in range(20))),
-        asyncio.gather(*(generate_invoice_number(mock_db, clinic_a) for _ in range(20))),
-    )
-    assert len(set(patients)) == 20
-    assert len(set(invoices)) == 20
-    assert await generate_patient_id(mock_db, clinic_b) == patients[0]
-    assert await generate_invoice_number(mock_db, clinic_b) == invoices[0]
 
 
 @pytest.mark.asyncio
@@ -519,18 +419,6 @@ async def test_ten_simultaneous_first_logins_create_one_user_and_patient(async_c
     assert await mock_db.clinics.count_documents({"_id": "dentcare-default"}) == 1
 
 
-@pytest.mark.asyncio
-async def test_daily_sequences_resume_after_existing_clinic_numbers(mock_db):
-    from app.services.invoice_service import generate_invoice_number
-    from app.services.patient_service import generate_patient_id
-
-    today = datetime.now(timezone.utc).strftime("%Y%m%d")
-    clinic_id = "clinic-with-legacy-ids"
-    await mock_db.patients.insert_one({"clinicId": clinic_id, "patientNumber": f"PT-{today}-0007"})
-    await mock_db.invoices.insert_one({"clinicId": clinic_id, "invoiceNumber": f"INV-{today}-0012"})
-
-    assert await generate_patient_id(mock_db, clinic_id) == f"PT-{today}-0008"
-    assert await generate_invoice_number(mock_db, clinic_id) == f"INV-{today}-0013"
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,6 @@ import { firstValidationMessage, staffLoginSchema } from '../schemas/formSchemas
 const roles = [
   { id: 'patient', label: 'Patient', description: 'View your visits and care records', Icon: UserRound },
   { id: 'dentist', label: 'Doctor', description: 'Manage clinical care and treatment', Icon: Stethoscope },
-  { id: 'receptionist', label: 'Receptionist', description: 'Coordinate visits and billing', Icon: CalendarDays },
   { id: 'administrator', label: 'Admin', description: 'Manage clinic operations', Icon: ShieldCheck },
 ];
 
@@ -29,12 +28,6 @@ const roleScenes = {
     title: 'A clearer view of care.',
     subtitle: 'Keep clinical notes, imaging, and follow-up connected.',
   },
-  receptionist: {
-    image: '/images/login-receptionist.webp',
-    alt: 'Clinic team member welcoming a visitor at the reception desk',
-    title: 'Keep the day moving.',
-    subtitle: 'Coordinate visits and billing from one workspace.',
-  },
   administrator: {
     image: '/images/login-admin.webp',
     alt: 'Bright, modern dental clinic reception area',
@@ -49,12 +42,11 @@ const normalizeRole = (role) => {
 };
 
 const LOGIN_ROLE_KEY = 'dentcare:login-role';
-const roleDestinations = { patient: '/patient', dentist: '/doctor', receptionist: '/reception', administrator: '/admin' };
+const roleDestinations = { patient: '/patient', dentist: '/doctor', administrator: '/admin' };
 const rolePaths = {
-  patient: ['/dashboard', '/patient', '/my-appointments', '/my-treatments', '/my-xrays', '/my-invoices', '/ai-assistant', '/profile'],
+  patient: ['/dashboard', '/patient', '/my-appointments', '/my-treatments', '/my-xrays', '/ai-assistant', '/profile'],
   dentist: ['/dashboard', '/doctor', '/patients', '/appointments', '/treatments', '/xray-vault', '/profile'],
-  receptionist: ['/dashboard', '/reception', '/patients', '/appointments', '/billing', '/profile'],
-  administrator: ['/dashboard', '/patients', '/appointments', '/treatments', '/xray-vault', '/billing', '/admin', '/audit-log', '/profile'],
+  administrator: ['/dashboard', '/patients', '/appointments', '/treatments', '/xray-vault', '/admin', '/audit-log', '/profile'],
 };
 const canOpenPath = (role, pathname) => rolePaths[role]?.some((base) => pathname === base || pathname.startsWith(`${base}/`)) || false;
 const loginDestination = (role, from) => {

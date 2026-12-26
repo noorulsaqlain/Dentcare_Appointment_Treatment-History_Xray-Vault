@@ -6,7 +6,6 @@ from bson import ObjectId
 
 from app.services.appointment_service import get_appointments
 from app.services.treatment_service import get_treatments
-from app.services.invoice_service import get_invoices
 
 
 @pytest.mark.asyncio
@@ -20,13 +19,12 @@ async def test_list_pages_load_related_records_in_batches(mock_db, monkeypatch):
         await mock_db.patients.insert_one({"_id": patient, "clinicId": clinic, "name": f"Patient {index}"})
         await mock_db.appointments.insert_one({"clinicId": clinic, "patientId": patient, "dentistId": dentist, "date": now})
         await mock_db.treatments.insert_one({"clinicId": clinic, "patientId": patient, "dentistId": dentist, "createdAt": now})
-        await mock_db.invoices.insert_one({"clinicId": clinic, "patientId": patient, "createdAt": now})
 
     patient_find = Mock(wraps=mock_db.patients.find)
     user_find = Mock(wraps=mock_db.users.find)
     monkeypatch.setattr(mock_db.patients, "find", patient_find)
     monkeypatch.setattr(mock_db.users, "find", user_find)
-    for fetch, expected_user_lookups in ((get_appointments, 1), (get_treatments, 1), (get_invoices, 0)):
+    for fetch, expected_user_lookups in ((get_appointments, 1), (get_treatments, 1)):
         patient_find.reset_mock()
         user_find.reset_mock()
         response = await fetch(mock_db, user, limit=10)
@@ -63,4 +61,3 @@ async def test_dashboard_counts_return_together(mock_db):
     result = await get_dashboard_stats(user, mock_db)
     assert result["success"]
     assert result["data"]["totalDentists"] >= 1
-    assert result["data"]["monthlyRevenue"] == 0

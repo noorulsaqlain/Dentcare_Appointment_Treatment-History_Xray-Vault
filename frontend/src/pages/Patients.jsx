@@ -16,9 +16,9 @@ const dateLabel = (value) => { const date = value ? (typeof value === 'string' ?
 export default function Patients() {
   const { user } = useAuth();
   const isAdmin = user?.role === 'administrator';
-  const canEditPatient = ['administrator', 'dentist', 'receptionist'].includes(user?.role);
+  const canEditPatient = ['administrator', 'dentist'].includes(user?.role);
   const canEditMedicalHistory = ['administrator', 'dentist'].includes(user?.role);
-  const canAssignDentist = ['administrator', 'receptionist'].includes(user?.role);
+  const canAssignDentist = ['administrator'].includes(user?.role);
   const navigate = useNavigate();
   const [patients, setPatients] = useState([]);
   const [dentists, setDentists] = useState([]);
