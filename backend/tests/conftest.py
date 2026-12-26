@@ -354,7 +354,6 @@ class MockDatabase:
         self.clerk_webhook_events = MockCollection()
         self.xrays = MockCollection()
         self.xray_files = MockCollection()
-        self.invoices = MockCollection()
         self.sequences = MockCollection()
         self.services = MockCollection()
         self.notifications = MockCollection()

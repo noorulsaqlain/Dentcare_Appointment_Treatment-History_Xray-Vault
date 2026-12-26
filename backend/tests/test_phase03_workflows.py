@@ -13,7 +13,7 @@ DENTIST_ID = ObjectId("60d5ec49f1b2c82e88a22222")
 
 
 def staff(role):
-    ids = {"administrator": "60d5ec49f1b2c82e88a11111", "dentist": str(DENTIST_ID), "receptionist": "60d5ec49f1b2c82e88a33333"}
+    ids = {"administrator": "60d5ec49f1b2c82e88a11111", "dentist": str(DENTIST_ID)}
     return create_staff_test_headers(ids[role], role)
 
 

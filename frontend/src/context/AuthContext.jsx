@@ -1,4 +1,5 @@
 import React, { createContext, useState, useEffect, useContext, useCallback, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { useUser, useAuth as useClerkAuth, useClerk } from '@clerk/clerk-react';
 import { authService, getApiErrorMessage, setAuthTokenGetter } from '../services/api';
 
@@ -17,6 +18,8 @@ const unwrapProfile = (response) => {
 export const useAuth = () => useContext(AuthContext);
 
 export const AuthProvider = ({ children }) => {
+  const { pathname } = useLocation();
+  const publicLanding = pathname === '/' || pathname === '/register';
   const { isLoaded: isClerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { getToken } = useClerkAuth();
   const clerk = useClerk();
@@ -42,7 +45,6 @@ export const AuthProvider = ({ children }) => {
 
   // Resolve the signed-in Clerk identity to its authoritative clinic role.
   const fetchDbProfile = useCallback(async () => {
-    if (!isClerkLoaded) return;
     if (isSignedIn && !clerkUser) {
       setDbUser(null);
       setProfileError('');
@@ -130,9 +132,18 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   useEffect(() => {
-    if (!isClerkLoaded) return;
+    // Staff sessions can be resolved even while Clerk is still loading.
+    fetchingRef.current = false;
+    if (publicLanding && !isSignedIn) {
+      setProfileLoading(false);
+      return undefined;
+    }
     fetchDbProfile();
-  }, [isClerkLoaded, isSignedIn, clerkUser?.id, fetchDbProfile]);
+    return () => {
+      profileRequestRef.current += 1;
+      fetchingRef.current = false;
+    };
+  }, [isClerkLoaded, isSignedIn, clerkUser?.id, fetchDbProfile, publicLanding]);
 
   const logout = useCallback(async () => {
     setDbUser(null);
@@ -154,8 +165,8 @@ export const AuthProvider = ({ children }) => {
     return updated;
   };
 
-  const loading = !isClerkLoaded || profileLoading;
-  const isAuthenticated = isClerkLoaded && !!dbUser;
+  const loading = profileLoading;
+  const isAuthenticated = !!dbUser;
   const normalizedRole = normalizeRole(dbUser?.role);
 
   const value = {

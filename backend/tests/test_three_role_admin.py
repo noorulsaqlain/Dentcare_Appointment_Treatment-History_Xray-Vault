@@ -86,3 +86,39 @@ async def test_clinic_scope_and_care_team_access(async_client, mock_db):
                                        "careTeam": [DENTIST_ID]})
     assert (await async_client.get(f"/api/patients/{other}", headers=staff("dentist"))).status_code == 404
 
+
+@pytest.mark.asyncio
+async def test_patient_booking_doctor_records_and_patient_history(async_client, mock_db, monkeypatch):
+    from tests.test_phase03_workflows import patient_headers
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "XRAY_STORAGE_BACKEND", "mongodb")
+    patient = ObjectId()
+    await mock_db.patients.insert_one({"_id": patient, "clinicId": CLINIC_ID, "clerkUserId": "user_patient_123",
+                                       "name": "Patient Test", "status": "active"})
+    day = next_weekday(0).date().isoformat()
+    booking = await async_client.post("/api/appointments", headers=patient_headers(), json={
+        "patientId": str(patient), "dentistId": str(DENTIST_ID), "date": day, "startTime": "11:00"})
+    assert booking.status_code == 201, booking.text
+    appointment = booking.json()["data"]["_id"]
+    moved = await async_client.put(f"/api/appointments/{appointment}/reschedule", headers=patient_headers(),
+        json={"dentistId": str(DENTIST_ID), "date": day, "startTime": "11:30", "duration": 30})
+    assert moved.status_code == 200, moved.text
+    confirmed = await async_client.put(f"/api/appointments/{appointment}/status", headers=staff("dentist"),
+                                       json={"status": "confirmed"})
+    assert confirmed.status_code == 200, confirmed.text
+    treatment = await async_client.post("/api/treatments", headers=staff("dentist"), json={
+        "patientId": str(patient), "appointmentId": appointment, "treatmentType": "Checkup", "diagnosis": "Clinical assessment"})
+    assert treatment.status_code == 201, treatment.text
+    image = bytes.fromhex("ffd8ffe000104a46494600010100000100010000")
+    upload = await async_client.post("/api/xrays/upload", headers=staff("dentist"), data={"patientId": str(patient)},
+                                     files={"file": ("scan.jpg", image, "image/jpeg")})
+    assert upload.status_code == 201, upload.text
+    xray = upload.json()["data"]["_id"]
+    stream = await async_client.get(f"/api/xrays/{xray}/file", headers=patient_headers())
+    assert stream.status_code == 200 and stream.content == image
+    history = await async_client.get(f"/api/patients/{patient}/history", headers=patient_headers())
+    assert history.status_code == 200 and history.json()["data"]["treatments"]
+    cancelled = await async_client.put(f"/api/appointments/{appointment}/cancel", headers=patient_headers())
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["data"]["status"] == "cancelled"
+

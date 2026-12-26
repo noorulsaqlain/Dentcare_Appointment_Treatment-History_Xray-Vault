@@ -118,7 +118,7 @@ export default function ClinicSettings() {
     </form>
     <section className="panel panel-pad space-y-4">
       <h2 className="section-heading">Doctor availability</h2>
-      <label className="block text-sm font-semibold">Doctor<select className="control mt-1" value={doctorId} onChange={e => selectDoctor(e.target.value)}><option value="">Select a doctor</option>{doctors.map(row => <option key={idOf(row)} value={idOf(row)}>{row.name}</option>)}</select></label>
+      <label className="block text-sm font-semibold">Doctor<select aria-label="Doctor" className="control mt-1" value={doctorId} onChange={e => selectDoctor(e.target.value)}><option value="">Select a doctor</option>{doctors.map(row => <option key={idOf(row)} value={idOf(row)}>{row.name}</option>)}</select></label>
       {!doctors.length && <p className="text-sm text-dental-slate">No active doctors found.</p>}
       {doctorId && <form onSubmit={saveDoctor} className="space-y-4">
         <WeekEditor hours={doctorHours} onChange={setDoctorHours} />
@@ -130,4 +130,3 @@ export default function ClinicSettings() {
     </section>
   </>;
 }
-
