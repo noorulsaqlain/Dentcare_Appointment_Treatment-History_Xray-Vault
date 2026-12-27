@@ -59,15 +59,15 @@ export const AuthProvider = ({ children }) => {
     try {
       const selectedRole = window.sessionStorage.getItem('dentcare:login-role') || '';
       let response;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
           response = await authService.getProfile(selectedRole);
           break;
         } catch (requestError) {
           if (requestId !== profileRequestRef.current) return null;
           const retryable = !requestError?.response || requestError.response.status === 503;
-          if (!retryable || attempt === 2) throw requestError;
-          await new Promise((resolve) => window.setTimeout(resolve, 800 * (2 ** attempt)));
+          if (!retryable || attempt === 1) throw requestError;
+          await new Promise((resolve) => window.setTimeout(resolve, 600));
         }
       }
 

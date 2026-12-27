@@ -39,6 +39,21 @@ const api = axios.create({
 
 // Dynamic token getter function injected by AuthContext / Clerk
 let authTokenGetter = null;
+const AUTH_TOKEN_TIMEOUT_MS = 5000;
+
+export const withAuthTimeout = (getToken, timeoutMs = AUTH_TOKEN_TIMEOUT_MS) => {
+  let timeoutId;
+  const timeout = new Promise((_, reject) => {
+    timeoutId = window.setTimeout(() => {
+      const error = new Error('Authentication token request timed out.');
+      error.code = 'ETIMEDOUT';
+      reject(error);
+    }, timeoutMs);
+  });
+  return Promise.race([Promise.resolve().then(getToken), timeout]).finally(() => {
+    window.clearTimeout(timeoutId);
+  });
+};
 
 export const setAuthTokenGetter = (getter) => {
   authTokenGetter = getter;
@@ -52,7 +67,7 @@ api.interceptors.request.use(
     try {
       const isStaffLogin = String(config.url || '').includes('/auth/staff/login');
       if (!isStaffLogin && authTokenGetter) {
-        const token = await authTokenGetter(false);
+        const token = await withAuthTimeout(() => authTokenGetter(false));
         if (token) {
           config.headers.Authorization = `Bearer ${token}`;
         }
@@ -75,7 +90,7 @@ api.interceptors.response.use(
         if (!isStaffLogin && !request._clerkTokenRefreshAttempted && authTokenGetter) {
           request._clerkTokenRefreshAttempted = true;
           try {
-            const freshToken = await authTokenGetter(true);
+            const freshToken = await withAuthTimeout(() => authTokenGetter(true));
             if (freshToken) {
               request.headers = request.headers || {};
               request.headers.Authorization = `Bearer ${freshToken}`;
@@ -97,7 +112,7 @@ export const authService = {
   },
   getProfile: async (selectedRole) => {
     const headers = selectedRole ? { 'X-DentCare-Selected-Role': selectedRole } : undefined;
-    const res = await api.get('/auth/me', { headers });
+    const res = await api.get('/auth/me', { headers, timeout: 12000 });
     return res.data;
   },
   syncUser: async (metadata = {}) => {
