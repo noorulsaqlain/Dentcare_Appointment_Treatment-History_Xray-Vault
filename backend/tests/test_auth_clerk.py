@@ -270,6 +270,16 @@ async def test_verified_email_recovers_profile_when_previous_clerk_identity_is_d
         "isActive": True,
         "status": "active",
     })
+    await mock_db.patients.insert_one({
+        "_id": ObjectId(),
+        "userId": existing_id,
+        "clerkUserId": "user_deleted_clerk_subject",
+        "clinicId": clinic_id,
+        "patientNumber": "PT-RECOVER-1",
+        "name": "Recovered Patient",
+        "email": "recovered@example.com",
+        "status": "active",
+    })
     monkeypatch.setattr(auth_service_module, "clerk_user_exists", AsyncMock(return_value=False))
     token = create_test_clerk_token(
         sub="user_recreated_clerk_subject",
@@ -285,6 +295,8 @@ async def test_verified_email_recovers_profile_when_previous_clerk_identity_is_d
     user = await mock_db.users.find_one({"_id": existing_id})
     assert user["clerkId"] == "user_recreated_clerk_subject"
     assert await mock_db.users.count_documents({"email": "recovered@example.com"}) == 1
+    patient = await mock_db.patients.find_one({"userId": existing_id})
+    assert patient["clerkUserId"] == "user_recreated_clerk_subject"
 
 
 @pytest.mark.asyncio

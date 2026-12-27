@@ -238,13 +238,32 @@ async def ensure_patient_record(db: AsyncDatabase, user: Dict[str, Any]) -> Dict
     if linked:
         existing_clerk_id = str(linked.get("clerkUserId") or "").strip()
         if clerk_user_id and existing_clerk_id and existing_clerk_id != clerk_user_id:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient record is linked to another sign-in identity")
-        if clerk_user_id and existing_clerk_id != clerk_user_id:
-            await db.patients.update_one(
-                {"_id": linked["_id"], "$or": [{"clerkUserId": {"$exists": False}}, {"clerkUserId": None}, {"clerkUserId": ""}]},
+            user_email = str(user.get("email") or "").strip().lower()
+            patient_email = str(linked.get("email") or "").strip().lower()
+            if not user.get("emailVerified") or not user_email or patient_email != user_email:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient record is linked to another sign-in identity")
+            repaired_link = await db.patients.update_one(
+                {
+                    "_id": linked["_id"],
+                    "clerkUserId": existing_clerk_id,
+                    "$or": [{"userId": user_id}, {"userId": str(user_id)}],
+                },
                 {"$set": {"clerkUserId": clerk_user_id, "updatedAt": datetime.now(timezone.utc)}},
             )
-            linked["clerkUserId"] = clerk_user_id
+            if not repaired_link.modified_count:
+                refreshed = await db.patients.find_one({"_id": linked["_id"], "clerkUserId": clerk_user_id})
+                if not refreshed:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Patient record is linked to another sign-in identity")
+                linked = refreshed
+            else:
+                linked["clerkUserId"] = clerk_user_id
+        if clerk_user_id and existing_clerk_id != clerk_user_id:
+            if not existing_clerk_id:
+                await db.patients.update_one(
+                    {"_id": linked["_id"], "$or": [{"clerkUserId": {"$exists": False}}, {"clerkUserId": None}, {"clerkUserId": ""}]},
+                    {"$set": {"clerkUserId": clerk_user_id, "updatedAt": datetime.now(timezone.utc)}},
+                )
+                linked["clerkUserId"] = clerk_user_id
         await _store_patient_link(db, user_id, linked)
         return linked
 
