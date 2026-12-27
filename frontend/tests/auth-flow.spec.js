@@ -4,7 +4,13 @@ test('public homepage loads with the DentCare identity', async ({ page }) => {
   const browserErrors = [];
   page.on('requestfailed', (request) => browserErrors.push(`Request failed: ${request.url()}`));
   page.on('pageerror', (error) => browserErrors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') browserErrors.push(message.text()); });
+  page.on('console', (message) => {
+    // The public homepage may probe the current session; an unauthenticated
+    // 401 is expected and is already asserted by the mocked API response.
+    if (message.type() === 'error' && !/status of 401 \(Unauthorized\)/i.test(message.text())) {
+      browserErrors.push(message.text());
+    }
+  });
   await page.route('**/api/**', (route) => route.fulfill({ status: 401, json: { success: false, error: 'Not signed in' } }));
   await page.goto('/');
   await expect(page.getByRole('link', { name: /dentcare/i }).first()).toBeVisible({ timeout: 15_000 });

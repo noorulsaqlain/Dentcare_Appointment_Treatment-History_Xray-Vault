@@ -3,9 +3,24 @@ from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pathlib import Path
 from urllib.parse import urlsplit
+import os
 import json
 
 BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
+def _default_cors_origins() -> List[str]:
+    """Use the Vercel deployment origin when no explicit CORS origin is set."""
+    vercel_environment = os.getenv("VERCEL_ENV", "").strip().lower()
+    host = None
+    if vercel_environment == "production":
+        host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or os.getenv("VERCEL_URL")
+    elif vercel_environment == "preview":
+        host = os.getenv("VERCEL_URL")
+    if host:
+        normalized_host = host.removeprefix("https://").removeprefix("http://").rstrip("/")
+        return [f"https://{normalized_host}"]
+    return ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"]
 
 
 class Settings(BaseSettings):
@@ -23,12 +38,12 @@ class Settings(BaseSettings):
     HOST: str = "127.0.0.1"
     ENVIRONMENT: str = Field(
         default="development",
-        validation_alias=AliasChoices("APP_ENV", "ENVIRONMENT")
+        validation_alias=AliasChoices("APP_ENV", "ENVIRONMENT", "VERCEL_ENV")
     )
     LOG_LEVEL: str = "INFO"
 
     # Security & CORS
-    CORS_ORIGINS: Union[List[str], str] = ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"]
+    CORS_ORIGINS: Union[List[str], str] = Field(default_factory=_default_cors_origins)
 
     # Clerk Authentication
     CLERK_JWKS_URL: str = Field(
@@ -39,8 +54,8 @@ class Settings(BaseSettings):
         default="https://still-redbird-3527.clerk.accounts.dev",
         description="Clerk expected token issuer (iss claim)"
     )
-    CLERK_AUTHORIZED_PARTIES: Union[List[str], str] = Field(
-        default=["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"],
+    CLERK_AUTHORIZED_PARTIES: Optional[Union[List[str], str]] = Field(
+        default=None,
         description="Allowed frontend origin parties (azp claim)"
     )
     CLERK_SECRET_KEY: Optional[str] = Field(
@@ -91,7 +106,7 @@ class Settings(BaseSettings):
 
     # Storage Vault
     STORAGE_VAULT_DIR: str = "./storage/vault"
-    XRAY_STORAGE_BACKEND: Literal["local", "mongodb"] = "local"
+    XRAY_STORAGE_BACKEND: Optional[Literal["local", "mongodb"]] = None
     MAX_UPLOAD_SIZE_BYTES: int = 15728640  # 15 MB
 
     @field_validator("CORS_ORIGINS", mode="before")
@@ -135,10 +150,15 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_single_secure_production_origin(self):
-        if str(self.ENVIRONMENT).strip().lower() != "production":
-            return self
-
+        is_production = str(self.ENVIRONMENT).strip().lower() == "production"
         origins = self.CORS_ORIGINS if isinstance(self.CORS_ORIGINS, list) else [self.CORS_ORIGINS]
+        if not is_production:
+            if not self.CLERK_AUTHORIZED_PARTIES:
+                self.CLERK_AUTHORIZED_PARTIES = list(origins)
+            if not self.XRAY_STORAGE_BACKEND:
+                is_vercel = os.getenv("VERCEL_ENV", "").strip().lower() in {"production", "preview"}
+                self.XRAY_STORAGE_BACKEND = "mongodb" if is_vercel else "local"
+            return self
         if len(origins) != 1:
             raise ValueError("Production CORS_ORIGINS must contain exactly the frontend origin")
 
@@ -160,6 +180,13 @@ class Settings(BaseSettings):
             or origin != f"https://{parsed.netloc}"
         ):
             raise ValueError("Production CORS_ORIGINS must be one exact HTTPS frontend origin without a path")
+        # The frontend and API share one Vercel origin. Trust exactly that
+        # origin for Clerk's azp claim, replacing stale localhost settings.
+        self.CLERK_AUTHORIZED_PARTIES = [origin]
+
+        # Vercel function filesystems are ephemeral. Persist X-Ray bytes in
+        # MongoDB instead of a local function instance.
+        self.XRAY_STORAGE_BACKEND = "mongodb"
         return self
 
 

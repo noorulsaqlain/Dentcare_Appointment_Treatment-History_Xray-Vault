@@ -22,8 +22,29 @@ def test_production_cors_rejects_wildcard_insecure_or_multiple_origins(origins):
 
 
 def test_production_cors_accepts_one_exact_https_frontend_origin():
-    config = Settings(_env_file=None, APP_ENV="production", CORS_ORIGINS=["https://frontend.example"])
+    config = Settings(
+        _env_file=None,
+        APP_ENV="production",
+        CORS_ORIGINS=["https://frontend.example"],
+        CLERK_AUTHORIZED_PARTIES=["http://localhost:5173"],
+        XRAY_STORAGE_BACKEND="local",
+    )
     assert config.CORS_ORIGINS == ["https://frontend.example"]
+    assert config.CLERK_AUTHORIZED_PARTIES == ["https://frontend.example"]
+    assert config.XRAY_STORAGE_BACKEND == "mongodb"
+
+
+def test_vercel_uses_deployment_host_and_persistent_xray_storage(monkeypatch):
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("VERCEL_URL", "deployment-123.vercel.app")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "dentcare.vercel.app")
+
+    config = Settings(_env_file=None)
+
+    assert config.ENVIRONMENT == "production"
+    assert config.CORS_ORIGINS == ["https://dentcare.vercel.app"]
+    assert config.CLERK_AUTHORIZED_PARTIES == ["https://dentcare.vercel.app"]
+    assert config.XRAY_STORAGE_BACKEND == "mongodb"
 
 
 @pytest.mark.asyncio
