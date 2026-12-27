@@ -94,7 +94,7 @@ def verify_staff_access_token(token: str) -> Dict[str, Any]:
 
 
 def staff_cookie_options() -> Dict[str, Any]:
-    production = str(settings.ENVIRONMENT).lower() == "production"
+    production = str(settings.ENVIRONMENT).lower() in {"production", "preview"}
     return {
         "key": STAFF_COOKIE_NAME,
         "httponly": True,

@@ -47,6 +47,24 @@ def test_vercel_uses_deployment_host_and_persistent_xray_storage(monkeypatch):
     assert config.XRAY_STORAGE_BACKEND == "mongodb"
 
 
+def test_vercel_runtime_origin_overrides_stale_app_environment_and_auth_allowlist(monkeypatch):
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.setenv("VERCEL_PROJECT_PRODUCTION_URL", "dentcare.vercel.app")
+    monkeypatch.setenv("VERCEL_URL", "deployment-123.vercel.app")
+
+    config = Settings(
+        _env_file=None,
+        APP_ENV="development",
+        CORS_ORIGINS=["http://localhost:5173"],
+        CLERK_AUTHORIZED_PARTIES=["http://localhost:5173"],
+    )
+
+    assert config.ENVIRONMENT == "production"
+    assert config.CORS_ORIGINS == ["https://dentcare.vercel.app"]
+    assert config.CLERK_AUTHORIZED_PARTIES == ["https://dentcare.vercel.app"]
+    assert config.XRAY_STORAGE_BACKEND == "mongodb"
+
+
 @pytest.mark.asyncio
 async def test_request_body_limit_returns_structured_413_with_security_headers(async_client):
     response = await async_client.post(

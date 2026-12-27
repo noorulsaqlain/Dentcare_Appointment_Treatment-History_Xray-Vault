@@ -9,8 +9,8 @@ import json
 BACKEND_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
-def _default_cors_origins() -> List[str]:
-    """Use the Vercel deployment origin when no explicit CORS origin is set."""
+def _vercel_deployment_origin() -> Optional[str]:
+    """Resolve Vercel's canonical production or current preview origin."""
     vercel_environment = os.getenv("VERCEL_ENV", "").strip().lower()
     host = None
     if vercel_environment == "production":
@@ -19,7 +19,15 @@ def _default_cors_origins() -> List[str]:
         host = os.getenv("VERCEL_URL")
     if host:
         normalized_host = host.removeprefix("https://").removeprefix("http://").rstrip("/")
-        return [f"https://{normalized_host}"]
+        return f"https://{normalized_host}"
+    return None
+
+
+def _default_cors_origins() -> List[str]:
+    """Use the Vercel deployment origin when no explicit CORS origin is set."""
+    deployment_origin = _vercel_deployment_origin()
+    if deployment_origin:
+        return [deployment_origin]
     return ["http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:3000"]
 
 
@@ -150,9 +158,22 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def require_single_secure_production_origin(self):
+        vercel_environment = os.getenv("VERCEL_ENV", "").strip().lower()
+        deployment_origin = _vercel_deployment_origin()
+        is_vercel_deployment = vercel_environment in {"production", "preview"} and bool(deployment_origin)
+        if is_vercel_deployment:
+            # Vercel's runtime environment is authoritative. This prevents a
+            # stale APP_ENV or localhost-only auth variable from rejecting
+            # otherwise valid Clerk tokens on the deployed frontend.
+            self.ENVIRONMENT = vercel_environment
+            self.CORS_ORIGINS = [deployment_origin]
+            self.CLERK_AUTHORIZED_PARTIES = [deployment_origin]
+            self.XRAY_STORAGE_BACKEND = "mongodb"
+
         is_production = str(self.ENVIRONMENT).strip().lower() == "production"
+        is_secure_deployment = is_production or (is_vercel_deployment and vercel_environment == "preview")
         origins = self.CORS_ORIGINS if isinstance(self.CORS_ORIGINS, list) else [self.CORS_ORIGINS]
-        if not is_production:
+        if not is_secure_deployment:
             if not self.CLERK_AUTHORIZED_PARTIES:
                 self.CLERK_AUTHORIZED_PARTIES = list(origins)
             if not self.XRAY_STORAGE_BACKEND:
@@ -186,7 +207,8 @@ class Settings(BaseSettings):
 
         # Vercel function filesystems are ephemeral. Persist X-Ray bytes in
         # MongoDB instead of a local function instance.
-        self.XRAY_STORAGE_BACKEND = "mongodb"
+        if is_production or is_vercel_deployment:
+            self.XRAY_STORAGE_BACKEND = "mongodb"
         return self
 
 
