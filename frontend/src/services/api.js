@@ -19,11 +19,16 @@ export const getApiErrorMessage = (error, fallback = 'Something went wrong. Plea
   return fallback;
 };
 
-// Use Vite's same-origin proxy during development so staff session cookies stay
-// attached to the frontend origin. Production deployments can provide the API
-// origin through VITE_API_URL (or VITE_API_BASE_URL).
+// Use the same-origin API route in development and when a local URL was left in
+// deployment settings. A browser visiting Vercel cannot reach the developer's
+// localhost; Vercel routes /api to the backend service.
 const configuredApiUrl = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL;
-const apiBaseUrl = import.meta.env.DEV ? '/api' : (configuredApiUrl || '/api');
+export const resolveApiBaseUrl = (configuredUrl, isDevelopment) => {
+  const isLocalUrl = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/i
+    .test(String(configuredUrl || '').trim());
+  return isDevelopment || isLocalUrl ? '/api' : (configuredUrl || '/api');
+};
+const apiBaseUrl = resolveApiBaseUrl(configuredApiUrl, import.meta.env.DEV);
 
 // Single Axios instance communicating with the single FastAPI backend
 const api = axios.create({
