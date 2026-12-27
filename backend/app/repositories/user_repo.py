@@ -28,6 +28,20 @@ async def get_user_by_id(db: AsyncDatabase, user_id: str) -> Optional[Dict[str, 
     return await db.users.find_one({"_id": ObjectId(user_id)})
 
 
+async def relink_deleted_clerk_identity(
+    db: AsyncDatabase,
+    user_id: ObjectId,
+    previous_clerk_id: str,
+    current_clerk_id: str,
+) -> bool:
+    """Atomically replace a confirmed deleted Clerk identity on one user row."""
+    result = await db.users.update_one(
+        {"_id": user_id, "clerkId": previous_clerk_id},
+        {"$set": {"clerkId": current_clerk_id, "updatedAt": datetime.now(timezone.utc)}},
+    )
+    return bool(result.modified_count)
+
+
 def _profile_fields(email: Optional[str], name: Optional[str], first_name: Optional[str], last_name: Optional[str], avatar: Optional[str], email_verified: Optional[bool]) -> Dict[str, Any]:
     clean_email = email.strip().lower() if email and email.strip() else None
     clean_first = (first_name or "").strip()

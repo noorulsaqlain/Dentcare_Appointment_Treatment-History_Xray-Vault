@@ -9,7 +9,11 @@ export const getApiErrorMessage = (error, fallback = 'Something went wrong. Plea
     ? 'The database is temporarily unavailable. Please retry.'
     : 'Service temporarily unavailable. Please try again.';
   if (status === 404) return 'This record could not be found. It may have changed or been removed.';
-  if (status === 409) return 'This conflicts with another record. Review the details and try again.';
+  if (status === 409) {
+    const requestUrl = String(error?.config?.url || '');
+    if (/\/auth\/(?:me|sync)(?:\?|$)/.test(requestUrl) && typeof detail === 'string' && detail.trim()) return detail;
+    return 'This conflicts with another record. Review the details and try again.';
+  }
   if (status === 429) return 'Too many requests. Wait a moment and try again.';
   if (status >= 500) return 'The server could not complete the request. Please try again.';
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return 'The request took too long. Please try again.';

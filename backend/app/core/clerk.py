@@ -125,6 +125,32 @@ async def fetch_clerk_user_profile(clerk_id: str) -> Optional[Dict[str, Any]]:
         return None
 
 
+async def clerk_user_exists(clerk_id: str) -> bool:
+    """Check whether a previously linked Clerk identity still exists.
+
+    A 404 is the only response treated as a deleted identity. Network and
+    authorization failures are surfaced as unavailable so callers never
+    replace an identity based on an inconclusive lookup.
+    """
+    if not settings.CLERK_SECRET_KEY:
+        raise HTTPException(status_code=503, detail="Clerk account recovery is not configured.")
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.get(
+                f"https://api.clerk.com/v1/users/{clerk_id}",
+                headers={"Authorization": f"Bearer {settings.CLERK_SECRET_KEY}"},
+            )
+    except httpx.HTTPError as exc:
+        logger.error("clerk_identity_lookup_failed step=account_recovery exception_type=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Clerk account recovery is temporarily unavailable.") from None
+    if response.status_code == 404:
+        return False
+    if response.status_code == 200:
+        return True
+    logger.error("clerk_identity_lookup_failed step=account_recovery status=%s", response.status_code)
+    raise HTTPException(status_code=503, detail="Clerk account recovery is temporarily unavailable.")
+
+
 async def update_clerk_public_metadata(clerk_id: str, metadata: Dict[str, Any]) -> None:
     """Patch specified public metadata fields through Clerk's dedicated endpoint."""
     if not settings.CLERK_SECRET_KEY:

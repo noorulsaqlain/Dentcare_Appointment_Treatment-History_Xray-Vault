@@ -5,6 +5,7 @@ from bson import ObjectId
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives import serialization
 from tests.conftest import create_staff_test_headers, create_test_clerk_token
+import app.services.auth_service as auth_service_module
 from app.services.appointment_service import calculate_end_time
 import app.database.connection as database_connection
 
@@ -252,6 +253,69 @@ async def test_legacy_email_links_to_clerk_id(async_client, mock_db):
     updated_doc = await mock_db.users.find_one({"email": "legacy@dentcare.com"})
     assert updated_doc["clerkId"] == "user_linked_777"
     assert updated_doc["_id"] == legacy_doc["_id"]
+
+
+@pytest.mark.asyncio
+async def test_verified_email_recovers_profile_when_previous_clerk_identity_is_deleted(async_client, mock_db, monkeypatch):
+    """A verified owner can recover an existing profile after its old Clerk subject is gone."""
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    existing_id = ObjectId()
+    await mock_db.users.insert_one({
+        "_id": existing_id,
+        "clerkId": "user_deleted_clerk_subject",
+        "email": "recovered@example.com",
+        "name": "Recovered Patient",
+        "role": "patient",
+        "clinicId": clinic_id,
+        "isActive": True,
+        "status": "active",
+    })
+    monkeypatch.setattr(auth_service_module, "clerk_user_exists", AsyncMock(return_value=False))
+    token = create_test_clerk_token(
+        sub="user_recreated_clerk_subject",
+        email="recovered@example.com",
+        name="Recovered Patient",
+        role="patient",
+        email_verified=True,
+    )
+
+    response = await async_client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    user = await mock_db.users.find_one({"_id": existing_id})
+    assert user["clerkId"] == "user_recreated_clerk_subject"
+    assert await mock_db.users.count_documents({"email": "recovered@example.com"}) == 1
+
+
+@pytest.mark.asyncio
+async def test_verified_email_does_not_replace_active_clerk_identity(async_client, mock_db, monkeypatch):
+    """Recovery refuses to replace a still-existing Clerk identity."""
+    clinic_id = ObjectId("60d5ec49f1b2c82e88a67890")
+    existing_id = ObjectId()
+    await mock_db.users.insert_one({
+        "_id": existing_id,
+        "clerkId": "user_existing_clerk_subject",
+        "email": "still-active@example.com",
+        "name": "Existing Patient",
+        "role": "patient",
+        "clinicId": clinic_id,
+        "isActive": True,
+        "status": "active",
+    })
+    monkeypatch.setattr(auth_service_module, "clerk_user_exists", AsyncMock(return_value=True))
+    token = create_test_clerk_token(
+        sub="user_new_clerk_subject",
+        email="still-active@example.com",
+        name="Existing Patient",
+        role="patient",
+        email_verified=True,
+    )
+
+    response = await async_client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 409
+    user = await mock_db.users.find_one({"_id": existing_id})
+    assert user["clerkId"] == "user_existing_clerk_subject"
 
 
 # 5. GENERAL & APPOINTMENT TESTS

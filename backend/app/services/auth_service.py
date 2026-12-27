@@ -9,7 +9,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from pymongo.asynchronous.database import AsyncDatabase
 
-from app.core.clerk import fetch_clerk_user_profile
+from app.core.clerk import clerk_user_exists, fetch_clerk_user_profile
 from app.core.clerk import update_clerk_public_metadata
 from app.core.config import settings
 from app.database.connection import ensure_default_clinic
@@ -100,6 +100,40 @@ async def sync_clerk_user(
             status_code=503,
             detail="DentCare could not retrieve your email from Clerk. Please retry sign-in or contact support.",
         )
+
+    # Clerk may issue a new subject after an account was deleted/recreated or
+    # when a project moves between Clerk instances. Recover that existing
+    # DentCare profile only when this login proves ownership of the email and
+    # the old subject is confirmed absent from the configured Clerk instance.
+    # An active or inconclusive old identity is never replaced automatically.
+    if existing_email:
+        previous_clerk_id = str(existing_email.get("clerkId") or "").strip()
+        if previous_clerk_id and previous_clerk_id != clerk_id:
+            if email_verified is not True:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email is linked to another sign-in. Verify the email or contact the clinic administrator.",
+                )
+            if await clerk_user_exists(previous_clerk_id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email is linked to an existing DentCare sign-in. Contact the clinic administrator to recover access.",
+                )
+            relinked = await user_repo.relink_deleted_clerk_identity(
+                db,
+                existing_email["_id"],
+                previous_clerk_id,
+                clerk_id,
+            )
+            if not relinked:
+                concurrent = await user_repo.get_user_by_clerk_id(db, clerk_id)
+                if concurrent:
+                    return concurrent
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This email changed during sign-in. Please retry.",
+                )
+            existing_email = await user_repo.get_user_by_clerk_id(db, clerk_id)
 
     user = await user_repo.upsert_user_from_clerk(
         db=db,
